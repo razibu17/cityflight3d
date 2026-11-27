@@ -9,7 +9,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 //    - pedestrians walking on footways and squares,
 //    - a few boats crossing the lake.
 //
-//  Only the movers NEAR the camera exist: a fixed "pool" of, say, 700 cars is
+//  Only the movers NEAR the camera exist: a fixed "pool" of, say, 70 cars is
 //  spread over the roads within 1.5 km of you. When a car reaches the end of its
 //  street or gets too far from the camera, it is "respawned" on another nearby
 //  street. So the cost doesn't depend on the size of the city.
@@ -205,10 +205,10 @@ export class CityLife {
       if (cum[count - 1] > 15) list.push({ pts: p, cum });
     }
     this.cars = carLines.length ? new LineMovers(carLines, {
-      count: 700, radius: 1500, speed: [7, 14], side: 1.6, colours: CAR_COLOURS, geometry: carGeometry(),
+      count: 70, radius: 1500, speed: [7, 14], side: 1.6, colours: CAR_COLOURS, geometry: carGeometry(),
     }, heightAt, this.material) : null;
     this.people = walkLines.length ? new LineMovers(walkLines, {
-      count: 450, radius: 350, speed: [1.0, 1.6], side: 0.6, colours: CLOTHES, geometry: personGeometry(),
+      count: 45, radius: 350, speed: [1.0, 1.6], side: 0.6, colours: CLOTHES, geometry: personGeometry(),
     }, heightAt, this.material) : null;
     this.boats = meta.lakeLevel !== null ? new Boats(24, meta, isLake, this.material) : null;
     for (const m of [this.cars, this.people, this.boats]) if (m) this.group.add(m.mesh);
