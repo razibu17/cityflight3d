@@ -56,11 +56,26 @@ def log(*a):
 
 
 # ----------------------------------------------------------------------------- 1. download
-def tile_paths(city, cache):
-    """Download (once) the FileGDB tiles covering the city; return their paths.
+def national_gdb(cache):
+    """The unpacked national swissBUILDINGS3D database, if it was downloaded
+    (see README: tools/cache/sb3d_national/). It is newer than most map-sheet
+    tiles (2026 instead of 2015-2025), so it is used whenever it exists."""
+    folder = cache / "sb3d_national"
+    gdbs = sorted(folder.glob("*.gdb")) if folder.exists() else []
+    return gdbs[-1] if gdbs else None
 
-    The STAC catalogue lists several survey years for the same map sheet
-    (e.g. 2017 and 2020): we keep the newest one of each sheet."""
+
+def tile_paths(city, cache):
+    """Return the swissBUILDINGS3D databases to read for this city.
+
+    If the national database exists, that's the only one (read with a spatial
+    filter, see read_layer). Otherwise download (once) the FileGDB tiles covering
+    the city. The STAC catalogue lists several survey years for the same map
+    sheet (e.g. 2017 and 2020): we keep the newest one of each sheet."""
+    nat = national_gdb(cache)
+    if nat is not None:
+        log(f"  swissBUILDINGS3D: national database {nat.name}")
+        return [nat]
     w, s, e, n = city.cfg["bbox"]
     r = requests.get(f"{STAC}?bbox={w},{s},{e},{n}&limit=100", headers=HEADERS, timeout=60)
     r.raise_for_status()
@@ -98,13 +113,17 @@ def tile_paths(city, cache):
 
 
 # ----------------------------------------------------------------------------- 2. read
-def read_layer(path, layer):
+def read_layer(path, layer, bbox=None):
     """Read one layer: returns (field dict, list of polygons per feature).
 
     The layers use the "MultiPatch" geometry type, which the reader library
     can't name; asking GDAL's SQL to CAST it to MultiPolygonZ makes the layer
-    readable. Some features stay TIN (triangle meshes), which wkb3d.py handles."""
-    meta, _, geom, fields = ogr.read(str(path), sql=f'SELECT CAST(SHAPE AS geometry(MULTIPOLYGONZ)) AS g, * FROM "{layer}"')
+    readable. Some features stay TIN (triangle meshes), which wkb3d.py handles.
+    bbox = (xmin, ymin, xmax, ymax) in LV95 metres: only read features there
+    (needed for the national database, which covers all of Switzerland). The
+    database has a spatial index, so this doesn't scan the whole file."""
+    meta, _, geom, fields = ogr.read(str(path), bbox=bbox,
+                                     sql=f'SELECT CAST(SHAPE AS geometry(MULTIPOLYGONZ)) AS g, * FROM "{layer}"')
     F = dict(zip(meta["fields"], fields))
     polys = [read_polygons(g) if g is not None else [] for g in geom]
     return F, polys
@@ -127,7 +146,9 @@ def read_buildings(paths, city, base_alt):
     blds = {}
     loose = []  # roof/wall pieces whose UUID has no floor: (layer key, uuid, kind, polys, roof_max, roof_min)
     for p in paths:
-        layers = {layer: read_layer(p, layer) for layer in ("Floor", "Roof", "Wall")}
+        # the city rectangle in LV95 metres, with a 100 m margin
+        bbox = (city.E0 + city.xmin - 100, city.N0 + city.ymin - 100, city.E0 + city.xmax + 100, city.N0 + city.ymax + 100)
+        layers = {layer: read_layer(p, layer, bbox) for layer in ("Floor", "Roof", "Wall")}
         # 1. floors start the buildings
         F, polys = layers["Floor"]
         for i, uid in enumerate(F["UUID"]):

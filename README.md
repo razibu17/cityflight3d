@@ -51,6 +51,16 @@ cityflight3d_venv\Scripts\python tools\build_city.py bern
 cityflight3d_venv\Scripts\python tools\build_city.py all
 ```
 
+**Optional: newest buildings everywhere.** By default, `build_city.py` downloads the swissBUILDINGS3D map-sheet tiles. They were surveyed between 2015 and 2025 depending on the area, so recent buildings can be missing. Instead, you can download the national 2026 file once: 14 GB, unpacking to about 31 GB, so you need about 45 GB of free space. Once it is unpacked in `tools/cache/sb3d_national/`, every build uses it automatically:
+
+```bat
+mkdir tools\cache\sb3d_national
+curl -L -o tools\cache\sb3d_national\sb3d_2026.gdb.zip https://data.geo.admin.ch/ch.swisstopo.swissbuildings3d_3_0/swissbuildings3d_3_0_2026/swissbuildings3d_3_0_2026_2056_5728.gdb.zip
+cd tools\cache\sb3d_national
+tar -xf sb3d_2026.gdb.zip
+del sb3d_2026.gdb.zip
+```
+
 **4. Run:**
 
 ```bat
