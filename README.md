@@ -24,7 +24,11 @@ The code is written to be read and learned from: every file starts with an expla
 
 ## Getting started (from a fresh clone)
 
-The repository holds the code but not the generated city data: about 170 MB, rebuilt by the Python pipeline. Setup on Windows:
+The repository holds the code but not the generated city data: about 170 MB, rebuilt by the Python pipeline.
+
+**The easy way:** install Python 3.12 or newer (python.org, tick "Add python.exe to PATH"), then double-click **`setup.bat`**. It does steps 1 to 3 below for you: it asks whether you want the big national building file, then builds all six cities. If it is interrupted, run it again: finished steps are skipped. Then start the app with `run.bat`.
+
+The same steps by hand, on Windows:
 
 **1. Python environment** (Python 3.12 or newer):
 
@@ -44,7 +48,7 @@ curl -L -o tools\cache\pbf\switzerland-latest.osm.pbf https://download.geofabrik
 cityflight3d_venv\Scripts\python tools\extract_osm.py
 ```
 
-**3. Build one city, or all five.** The terrain and swissBUILDINGS3D tiles are downloaded automatically: about 200 MB for Bern or Genève, up to 1 GB for Zürich. Building takes from about 2 minutes for Bern to about 15 minutes for Zürich:
+**3. Build one city, or all six.** The terrain and swissBUILDINGS3D tiles are downloaded automatically: about 200 MB for Bern or Genève, up to 1 GB for Zürich. Building takes from about 2 minutes for Bern to about 15 minutes for Zürich:
 
 ```bat
 cityflight3d_venv\Scripts\python tools\build_city.py bern
@@ -79,6 +83,7 @@ If you skip step 2, `build_city.py` falls back to querying the public Overpass s
 
 ```
 cityflight/
+├── setup.bat                 one-time setup: environment, downloads, build all cities
 ├── run.bat                   start the web server
 ├── tools/                    PYTHON: runs once per city, on your computer
 │   ├── sb3d.py               swissBUILDINGS3D: download, read, far boxes + near meshes
