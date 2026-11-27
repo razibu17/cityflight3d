@@ -16,6 +16,11 @@ export function createBuildingMaterials(tex, shared) {
     vertexColors: true, map: tex.map, emissiveMap: tex.emissive, emissive: 0xffd9a0,
     // emissive = light the surface gives off itself: the lit windows at night (intensity set by the time of day)
     emissiveIntensity: 0, roughness: 0.92, metalness: 0,
+    // Draw walls from both sides. The real swissBUILDINGS3D walls (detailed.js) are not
+    // always turned outwards (e.g. the stepped facades of Basel's Roche Tower), and a
+    // one-sided face seen from behind is simply skipped by the graphics card: a hole.
+    // With DoubleSide, three.js lights each side correctly by itself.
+    side: THREE.DoubleSide,
   });
   // onBeforeCompile lets us edit the GLSL shader code three.js generates for
   // this material, by replacing some of its "#include <...>" chunks with our own code.
