@@ -10,3 +10,6 @@ web/data/
 
 # Reference screenshots taken from beben.ch (not ours to publish)
 Capture d*.png
+
+# Your web server's address for deploy.bat (personal: not shared)
+deploy_settings.bat

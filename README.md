@@ -79,12 +79,87 @@ If you skip step 2, `build_city.py` falls back to querying the public Overpass s
 
 ---
 
+## Publishing on a web server (nginx)
+
+Once the city data is built, the app is a **static website**: the browser does all the work, and the server only sends files. So the server needs **nginx** and nothing else: no Python, no database, no Node.js. The data is prepared on your own computer, then uploaded.
+
+**1. On the server** (Debian/Ubuntu):
+
+```bash
+sudo apt install nginx
+sudo apt install certbot python3-certbot-nginx    # optional, for HTTPS (recommended)
+sudo mkdir -p /var/www/cityflight3d
+sudo chown $USER /var/www/cityflight3d            # so you can upload without sudo
+```
+
+**2. The nginx configuration**, e.g. in `/etc/nginx/sites-available/cityflight3d`:
+
+```nginx
+server {
+    listen 80;
+    server_name cityflight.example.ch;      # your domain
+    root /var/www/cityflight3d;
+    index index.html;
+
+    # IMPORTANT: the .gz files are unpacked by the app itself (DecompressionStream).
+    # nginx must send them as plain bytes, never with "Content-Encoding: gzip",
+    # otherwise the browser unpacks them first and the city fails to load.
+    location ~ \.gz$ {
+        types { }                            # forget the usual types for this location
+        default_type application/octet-stream;
+        gzip off;
+        expires 7d;                          # browsers may keep the city data for a week
+    }
+
+    # The code is small and changes when you update it: browsers always check it.
+    location ~ \.(js|html)$ {
+        add_header Cache-Control "no-cache";
+    }
+
+    gzip on;                                 # compress JSON and JS on the fly (not the .gz files)
+    gzip_types application/json application/javascript text/javascript;
+}
+```
+
+Enable it, check it, and add HTTPS:
+
+```bash
+sudo ln -s /etc/nginx/sites-available/cityflight3d /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d cityflight.example.ch
+```
+
+**3. Upload from your computer with `deploy.bat`.** The first time you run it, it creates `deploy_settings.bat`. Write your server's address (`user@address`, as for `ssh`) and folder in it. That file stays on your computer: it's in `.gitignore`.
+
+```bat
+deploy.bat              everything: the code and all cities (about 430 MB)
+deploy.bat code         only the code, after changing web\src (about 15 MB)
+deploy.bat lausanne     only one city, after rebuilding it
+```
+
+`deploy.bat` uses `ssh` and `scp`, which are built into Windows 10/11. It uploads only `web\index.html`, `web\src`, `web\vendor`, `web\assets` and `web\data`. It never uploads `tools`, the venv, the download cache (tens of GB) or `serve.py`. All paths in the app are relative, so it also works in a subfolder (`https://example.ch/cityflight3d/`).
+
+To avoid typing your password for every step, set up an SSH key once:
+
+```bat
+ssh-keygen -t ed25519
+type %USERPROFILE%\.ssh\id_ed25519.pub | ssh user@example.ch "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"
+```
+
+**Things to know:**
+- **If a city doesn't load:** open the browser console (F12). An error while reading `buildings.json.gz` almost always means nginx added `Content-Encoding: gzip` (see the `.gz` block above).
+- **Traffic:** each visitor downloads the city they choose, from 10 MB (St-Aubin) to 140 MB (Zürich).
+- **Licences:** OpenStreetMap data (ODbL) and swisstopo open data may be published, as long as the credit line shown in the app stays visible.
+
+---
+
 ## A tour of the code
 
 ```
 cityflight/
 ├── setup.bat                 one-time setup: environment, downloads, build all cities
-├── run.bat                   start the web server
+├── run.bat                   start the web server (on your computer)
+├── deploy.bat                upload the app to your own web server (see "Publishing")
 ├── tools/                    PYTHON: runs once per city, on your computer
 │   ├── sb3d.py               swissBUILDINGS3D: download, read, far boxes + near meshes
 │   ├── wkb3d.py              reads the 3D geometries of the FileGDB files
