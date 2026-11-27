@@ -3,3 +3,5 @@
 *.bat text eol=crlf
 *.woff2 binary
 *.jpg binary
+# Windows batch files need Windows line endings (CRLF), or "goto" can fail
+*.bat text eol=crlf
