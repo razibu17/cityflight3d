@@ -111,32 +111,83 @@ def read_layer(path, layer):
 
 
 def read_buildings(paths, city, base_alt):
-    """All buildings of the city: {uuid: {kind, roof_max, roof_min, roofs, walls, floors}}.
+    """All buildings of the city: {id: {kind, roof_max, roof_min, roofs, walls, floors}}.
     Every polygon is a list of rings; each ring an (n, 3) array in LOCAL coordinates
-    (x east, y north, z = altitude - base_alt), the same as build_city.py uses."""
+    (x east, y north, z = altitude - base_alt), the same as build_city.py uses.
+
+    How the pieces are put together: in the older tiles the roof, wall and floor
+    pieces of a building share the same UUID. In newer tiles (2024+) they don't
+    always: e.g. each terrace roof of Basel's Roche Tower has its own UUID. So:
+      1. every Floor feature (a footprint on the ground) starts a building,
+      2. Roof and Wall features join the floor with the same UUID if there is one,
+         otherwise the floor whose footprint contains them (seen from above),
+      3. pieces that fit no floor at all (e.g. open shelters) become buildings
+         on their own, grouped by UUID."""
     off = np.array([city.E0, city.N0, base_alt])
     blds = {}
+    loose = []  # roof/wall pieces whose UUID has no floor: (layer key, uuid, kind, polys, roof_max, roof_min)
     for p in paths:
-        for layer, key in (("Roof", "roofs"), ("Wall", "walls"), ("Floor", "floors")):
-            F, polys = read_layer(p, layer)
+        layers = {layer: read_layer(p, layer) for layer in ("Floor", "Roof", "Wall")}
+        # 1. floors start the buildings
+        F, polys = layers["Floor"]
+        for i, uid in enumerate(F["UUID"]):
+            if F["OBJEKTART"][i] in SKIP_KINDS or not polys[i] or uid in blds:
+                continue
+            blds[uid] = {"kind": F["OBJEKTART"][i], "roofs": [], "walls": [],
+                         "floors": [[ring - off for ring in poly] for poly in polys[i]]}
+        # 2. roofs and walls with a matching UUID join directly; the others wait
+        for layer, key in (("Roof", "roofs"), ("Wall", "walls")):
+            F, polys = layers[layer]
             for i, uid in enumerate(F["UUID"]):
                 if F["OBJEKTART"][i] in SKIP_KINDS or not polys[i]:
                     continue
-                b = blds.setdefault(uid, {"kind": F["OBJEKTART"][i], "roofs": [], "walls": [], "floors": []})
-                if layer == "Roof":
-                    b["roof_max"] = float(F["DACH_MAX"][i]) - base_alt
-                    b["roof_min"] = float(F["DACH_MIN"][i]) - base_alt
-                b[key] += [[ring - off for ring in poly] for poly in polys[i]]
+                pieces = [[ring - off for ring in poly] for poly in polys[i]]
+                rmax = float(F["DACH_MAX"][i]) - base_alt if layer == "Roof" else None
+                rmin = float(F["DACH_MIN"][i]) - base_alt if layer == "Roof" else None
+                if uid in blds:
+                    _add(blds[uid], key, pieces, rmax, rmin)
+                else:
+                    loose.append((key, uid, F["OBJEKTART"][i], pieces, rmax, rmin))
+    # 3. spatial join of the loose pieces: which footprint contains the piece's centre?
+    ids = [uid for uid, b in blds.items() if b["floors"]]
+    shapes = []
+    for uid in ids:
+        parts = [Polygon(poly[0][:, :2]) for poly in blds[uid]["floors"] if len(poly[0]) >= 3]
+        parts = [q if q.is_valid else q.buffer(0) for q in parts]
+        shapes.append(shapely.union_all(parts).buffer(0.5) if parts else Polygon())
+    tree = shapely.STRtree(shapes) if shapes else None
+    joined = alone = 0
+    for key, uid, kind, pieces, rmax, rmin in loose:
+        c = np.vstack([poly[0] for poly in pieces]).mean(axis=0)
+        hits = tree.query(shapely.Point(c[0], c[1]), predicate="within") if tree is not None else []
+        if len(hits):
+            # several candidates (rare): take the smallest footprint, the most specific one
+            target = ids[min(hits, key=lambda k: shapes[k].area)]
+            joined += 1
+        else:
+            target = "loose:" + uid
+            blds.setdefault(target, {"kind": kind, "roofs": [], "walls": [], "floors": []})
+            alone += 1
+        _add(blds[target], key, pieces, rmax, rmin)
+    log(f"  swissBUILDINGS3D pieces: {len(loose)} without matching floor ({joined} joined by position, {alone} on their own)")
     # keep only buildings inside the city rectangle (by footprint centre)
     out = {}
     for uid, b in blds.items():
-        pts = [r for poly in (b["floors"] or b["roofs"]) for r in poly[:1]]
-        if not pts:
+        pts = [r for poly in (b["floors"] or b["roofs"] or b["walls"]) for r in poly[:1]]
+        if not pts or not (b["roofs"] or b["walls"]):
             continue
         c = np.vstack(pts).mean(axis=0)
         if city.xmin < c[0] < city.xmax and city.ymin < c[1] < city.ymax:
             out[uid] = b
     return out
+
+
+def _add(b, key, pieces, rmax, rmin):
+    """Add roof or wall pieces to building b; for roofs, widen its roof height range."""
+    b[key] += pieces
+    if rmax is not None and np.isfinite(rmax):
+        b["roof_max"] = max(b.get("roof_max", -1e9), rmax)
+        b["roof_min"] = min(b.get("roof_min", 1e9), rmin)
 
 
 # ----------------------------------------------------------------------------- 3a. OSM-like records
@@ -161,6 +212,23 @@ def ground_of(b):
     """Ground height of a building: the lowest point of its floor (or walls)."""
     zs = [r[:, 2].min() for poly in (b["floors"] or b["walls"] or b["roofs"]) for r in poly]
     return float(min(zs))
+
+
+def roof_flatness(b):
+    """Average "upness" of the roof surfaces, weighted by their area:
+    1.0 = all horizontal (flat roofs, terraces), lower = sloped roofs."""
+    up = total = 0.0
+    for poly in b["roofs"]:
+        r = poly[0]
+        if len(r) < 3:
+            continue
+        # the cross product of two edges: its length is twice the triangle's area,
+        # its vertical part says how horizontal the surface is
+        n = np.cross(r[1] - r[0], r[2] - r[0])
+        a = np.linalg.norm(n)
+        if a > 1e-9:
+            up += abs(n[2]); total += a
+    return up / total if total else 1.0
 
 
 def make_records(blds, osm_b, city, el_polygons, parse_num):
@@ -194,7 +262,9 @@ def make_records(blds, osm_b, city, el_polygons, parse_num):
         rmax, rmin = b.get("roof_max", g + 6), b.get("roof_min", g + 6)
         tags["height"] = f"{max(rmax - g, 2.5):.2f}"
         rh = max(rmax - rmin, 0.0)
-        flat = rh < 0.8
+        # Flat or pitched? Look at the roof surfaces themselves: a stepped tower
+        # with flat terraces has a big height range but no slope at all.
+        flat = rh < 0.8 or roof_flatness(b) > 0.95
         tags["roof:shape"] = "flat" if flat else "hipped"
         if not flat:
             tags["roof:height"] = f"{rh:.2f}"
@@ -205,12 +275,62 @@ def make_records(blds, osm_b, city, el_polygons, parse_num):
 
 
 # ----------------------------------------------------------------------------- 3b. detailed meshes
-def _triangles(ring):
-    """A planar 3D ring -> list of triangles (3 points each). Rings are mostly
-    triangles or quads already; bigger ones are cut into a "fan" around their
-    first point, which is fine for the convex faces of building models."""
-    pts = ring[:-1] if len(ring) > 3 and np.allclose(ring[0], ring[-1]) else ring
-    return [(pts[0], pts[k], pts[k + 1]) for k in range(1, len(pts) - 1)]
+def _open(ring):
+    """Drop the repeated closing point of a ring (first point == last point)."""
+    return ring[:-1] if len(ring) > 3 and np.allclose(ring[0], ring[-1]) else ring
+
+
+def _triangles(poly):
+    """A planar 3D polygon (outline + holes) -> list of triangles (3 points each).
+
+    Triangles stay as they are. Everything else (quads, and the big concave
+    faces of e.g. a stepped tower facade) is triangulated properly:
+      1. find the polygon's plane (its normal, with "Newell's method"),
+      2. express every point in 2 coordinates on that plane,
+      3. let shapely cut the flat polygon into triangles ("constrained
+         Delaunay": respects concave outlines and holes, adds no new points),
+      4. put the original 3D points back on the triangle corners.
+    (A simple "fan" from the first corner only works for convex shapes: on a
+    stepped facade it draws triangles in the air and leaves holes.)"""
+    rings = [_open(r) for r in poly if len(_open(r)) >= 3]
+    if not rings:
+        return []
+    outer = rings[0]
+    if len(rings) == 1 and len(outer) == 3:
+        return [tuple(outer)]
+    # Newell's method: a robust normal for any planar polygon
+    nx = ny = nz = 0.0
+    for p, q in zip(outer, np.roll(outer, -1, axis=0)):
+        nx += (p[1] - q[1]) * (p[2] + q[2])
+        ny += (p[2] - q[2]) * (p[0] + q[0])
+        nz += (p[0] - q[0]) * (p[1] + q[1])
+    n = np.array([nx, ny, nz])
+    if np.linalg.norm(n) < 1e-9:
+        return []
+    n /= np.linalg.norm(n)
+    # two axes lying in the plane
+    u = np.cross(n, [0.0, 0.0, 1.0]) if abs(n[2]) < 0.9 else np.cross(n, [1.0, 0.0, 0.0])
+    u /= np.linalg.norm(u)
+    v = np.cross(n, u)
+    o = outer[0]
+    to2d = lambda r: np.column_stack([(r - o) @ u, (r - o) @ v])
+    lookup = {}  # rounded 2D point -> original 3D point
+    for r in rings:
+        for p3, p2 in zip(r, to2d(r)):
+            lookup[(round(p2[0], 3), round(p2[1], 3))] = p3
+    try:
+        flat = Polygon(to2d(outer), [to2d(h) for h in rings[1:]])
+        if not flat.is_valid:
+            flat = flat.buffer(0)
+        tris = shapely.constrained_delaunay_triangles(flat)
+    except Exception:  # noqa: BLE001 - a broken face is skipped, not the whole city
+        return []
+    out = []
+    for t in getattr(tris, "geoms", []):
+        pts = [lookup.get((round(x, 3), round(y, 3))) for x, y in list(t.exterior.coords)[:3]]
+        if all(p is not None for p in pts):
+            out.append(tuple(pts))
+    return out
 
 
 def _rgb(c):
@@ -241,7 +361,7 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h):
         wr, wg, wb = _rgb(inf["wc"])
         rr, rg, rb = _rgb(inf["rc"])
         for poly in b["walls"]:
-            for a, bb, c in _triangles(poly[0]):
+            for a, bb, c in _triangles(poly):
                 nrm = np.cross(bb - a, c - a)
                 ln = np.linalg.norm(nrm)
                 if ln < 1e-6:
@@ -264,7 +384,7 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h):
                     wl.append((p[0], p[2], -p[1], (p[0] * t[0] + p[1] * t[1]) / tex_w, (p[2] - g) / tex_h,
                                wr, wg, wb, inf["style"]))
         for poly in b["roofs"]:
-            for a, bb, c in _triangles(poly[0]):
+            for a, bb, c in _triangles(poly):
                 nrm = np.cross(bb - a, c - a)
                 if np.linalg.norm(nrm) < 1e-6:
                     continue
