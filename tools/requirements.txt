@@ -1,0 +1,11 @@
+# Python libraries for the data pipeline. Install them into the project's venv with:
+#   flycity_venv\Scripts\python -m pip install -r tools\requirements.txt
+requests        # downloads (swisstopo, Overpass, terrain tiles)
+numpy           # fast maths on big arrays (height grids)
+shapely>=2.1    # 2D geometry: polygons, buffers, triangulation
+pyproj          # coordinate conversion (GPS <-> Swiss LV95 metres)
+pillow          # drawing and saving images (ground texture)
+tifffile        # reading GeoTIFF terrain tiles
+imagecodecs     # LZW decompression used by those GeoTIFFs
+osmium          # reading the OpenStreetMap .pbf file (extract_osm.py)
+pyogrio         # reads swissBUILDINGS3D FileGDB files (includes the GDAL library)

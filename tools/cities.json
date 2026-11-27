@@ -1,0 +1,134 @@
+[
+  {
+    "id": "lausanne",
+    "name": "Lausanne",
+    "subtitle": "Ouchy · Cité · Vernand · Chalet-à-Gobet",
+    "bbox": [
+      6.585,
+      46.5,
+      6.712,
+      46.598
+    ],
+    "start": {
+      "cam": [
+        6.629,
+        46.5045,
+        260
+      ],
+      "target": [
+        6.6355,
+        46.5236
+      ]
+    }
+  },
+  {
+    "id": "bern",
+    "name": "Bern",
+    "subtitle": "Altstadt · Aare",
+    "bbox": [
+      7.425,
+      46.937,
+      7.465,
+      46.958
+    ],
+    "start": {
+      "cam": [
+        7.4625,
+        46.944,
+        180
+      ],
+      "target": [
+        7.4513,
+        46.9473
+      ]
+    }
+  },
+  {
+    "id": "zurich",
+    "name": "Zürich",
+    "subtitle": "Altstadt · Limmat · See · Oerlikon",
+    "bbox": [
+      8.47,
+      47.335,
+      8.6,
+      47.415
+    ],
+    "start": {
+      "cam": [
+        8.544,
+        47.36,
+        200
+      ],
+      "target": [
+        8.544,
+        47.37
+      ]
+    }
+  },
+  {
+    "id": "geneve",
+    "name": "Genève",
+    "subtitle": "Vieille-Ville · Rade · Carouge · Cologny",
+    "bbox": [
+      6.105,
+      46.17,
+      6.205,
+      46.24
+    ],
+    "start": {
+      "cam": [
+        6.162,
+        46.211,
+        200
+      ],
+      "target": [
+        6.1483,
+        46.201
+      ]
+    }
+  },
+  {
+    "id": "basel",
+    "name": "Basel",
+    "subtitle": "Münster · Rhein · Kleinbasel · Riehen",
+    "bbox": [
+      7.545,
+      47.53,
+      7.66,
+      47.595
+    ],
+    "start": {
+      "cam": [
+        7.599,
+        47.5612,
+        170
+      ],
+      "target": [
+        7.5915,
+        47.5562
+      ]
+    }
+  },
+  {
+    "id": "staubin",
+    "name": "St-Aubin (FR)",
+    "subtitle": "Broye · commune OFS 2041",
+    "bbox": [
+      6.954,
+      46.874,
+      7.012,
+      46.91
+    ],
+    "start": {
+      "cam": [
+        6.9905,
+        46.884,
+        220
+      ],
+      "target": [
+        6.9824,
+        46.8918
+      ]
+    }
+  }
+]
