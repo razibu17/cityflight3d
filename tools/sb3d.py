@@ -381,6 +381,64 @@ def _rgb(c):
     return ((c >> 16) & 255, (c >> 8) & 255, c & 255)
 
 
+def needs_walls(b):
+    """True if the building's walls are missing or don't reach its roof.
+
+    swissBUILDINGS3D sometimes has only the roof of a building (no floor, no
+    walls: e.g. Le Grand-Chemin 136/138 in Epalinges, built 2020), or walls
+    that stop metres below the roof (Route du Village 1a). Seen close up, such
+    a building is a roof floating in the air, or a box with an open band."""
+    if not b["roofs"] or b["kind"] in CANOPY_KINDS:
+        return False  # open shelters and carports really have no walls
+    if not b["walls"]:
+        return True
+    wall_top = max(r[:, 2].max() for poly in b["walls"] for r in poly)
+    return wall_top < b["roof_min"] - 2.0  # 2 m of tolerance
+
+
+def synth_walls(b, ground):
+    """Make walls ourselves: one vertical quad under every edge of the roof's
+    outline (seen from above), from below the ground up to the roof edge.
+
+    Returns polygons in the same format as the real wall pieces ([ring], each
+    ring an (n, 3) array), so they are drawn by exactly the same code."""
+    # outline of all roof surfaces together, seen from above
+    parts = []
+    for poly in b["roofs"]:
+        ext = poly[0][:, :2]
+        if len(ext) >= 3:
+            q = Polygon(ext).buffer(0)
+            if q.area > 0.01:
+                parts.append(q)
+    if not parts:
+        return []
+    u = shapely.union_all(parts).buffer(0.05).buffer(-0.05)  # close tiny gaps between triangles
+    # every roof corner, to look up how high the roof is at an outline point
+    rv = np.vstack([r for poly in b["roofs"] for r in poly])
+    out = []
+    for q in getattr(u, "geoms", [u]):
+        if q.geom_type != "Polygon" or q.area < 4:
+            continue
+        for ring in [q.exterior, *q.interiors]:
+            pts = np.array(ring.coords)[:-1]
+            # height of the roof edge above each outline point: the highest roof
+            # corner within 0.5 m (a terrace step has two corners on top of each
+            # other: the wall must reach the upper one). None nearby: lowest roof.
+            zs = []
+            for x, y in pts:
+                d = np.hypot(rv[:, 0] - x, rv[:, 1] - y)
+                near = rv[d < 0.5, 2]
+                zs.append(near.max() if len(near) else b["roof_min"])
+            for i in range(len(pts)):
+                j = (i + 1) % len(pts)
+                (x0, y0), (x1, y1) = pts[i], pts[j]
+                if np.hypot(x1 - x0, y1 - y0) < 0.05:
+                    continue
+                quad = np.array([[x0, y0, ground], [x1, y1, ground], [x1, y1, zs[j]], [x0, y0, zs[i]]])
+                out.append([quad])
+    return out
+
+
 def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h):
     """Write the real triangles of every building, grouped by 500 m chunk.
 
@@ -395,16 +453,26 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h):
     make one triangle, facing outwards / upwards."""
     tex_w, tex_h = 12.0, 4 * floor_h  # the facade texture covers 4 bays of 3 m x 4 floors
     walls, roofs = {}, {}
+    synthesized = 0  # buildings whose walls we had to make ourselves (see needs_walls)
     for uid, b in blds.items():
         if uid not in info or not (b["walls"] or b["roofs"]):
             continue  # not built (too small), or only a floor: nothing to draw
         inf, g = info[uid], b["ground"]
-        cen = np.vstack([r for poly in b["walls"] + b["roofs"] for r in poly]).mean(axis=0)
+        wall_polys = b["walls"]
+        if needs_walls(b):
+            # Missing walls: build them from the roof outline. The ground is then
+            # taken from the terrain ("base" = 1 m below the lowest terrain point
+            # under the building, as for the far box), because a building with
+            # only a roof has no floor telling us where the ground is.
+            g = inf["base"] + 1.0
+            wall_polys = synth_walls(b, g)
+            synthesized += 1
+        cen = np.vstack([r for poly in wall_polys + b["roofs"] for r in poly]).mean(axis=0)
         key = (int((cen[0] - city.xmin) // chunk), int((city.ymax - cen[1]) // chunk))
         wl, rl = walls.setdefault(key, []), roofs.setdefault(key, [])
         wr, wg, wb = _rgb(inf["wc"])
         rr, rg, rb = _rgb(inf["rc"])
-        for poly in b["walls"]:
+        for poly in wall_polys:
             for a, bb, c in _triangles(poly):
                 nrm = np.cross(bb - a, c - a)
                 ln = np.linalg.norm(nrm)
@@ -457,5 +525,6 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h):
             fh.write(data)
         index.append([key[0], key[1], (len(wa) + len(ra)) // 3])
         total += (len(wa) + len(ra)) // 3
-    log(f"  detailed meshes: {len(index)} chunks, {total:,} triangles")
+    log(f"  detailed meshes: {len(index)} chunks, {total:,} triangles "
+        f"({synthesized} buildings got walls made from their roof outline)")
     return index

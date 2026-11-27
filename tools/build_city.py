@@ -2095,7 +2095,8 @@ out center tags;"""
     for bl in blds:
         if bl.get("uid"):
             bl["det"] = [[], []]  # no invented dormers/chimneys: the real ones are in the detailed meshes
-    info = {bl["uid"]: {"wc": bl["wc"], "rc": bl["rc"], "style": bl["style"]} for bl in blds if bl.get("uid")}
+    info = {bl["uid"]: {"wc": bl["wc"], "rc": bl["rc"], "style": bl["style"], "base": bl["b"]}
+            for bl in blds if bl.get("uid")}
     detail_index = sb3d.write_detail_chunks(sb_blds, info, city, out / "b3d", CHUNK, FLOOR_H)
     # surface (terrain + roofs) for collision & label occlusion
     # "Surface" = terrain + roof tops: the browser uses it to stop the camera from
