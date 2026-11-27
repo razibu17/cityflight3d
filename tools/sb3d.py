@@ -232,8 +232,8 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h):
     tex_w, tex_h = 12.0, 4 * floor_h  # the facade texture covers 4 bays of 3 m x 4 floors
     walls, roofs = {}, {}
     for uid, b in blds.items():
-        if uid not in info:
-            continue
+        if uid not in info or not (b["walls"] or b["roofs"]):
+            continue  # not built (too small), or only a floor: nothing to draw
         inf, g = info[uid], b["ground"]
         cen = np.vstack([r for poly in b["walls"] + b["roofs"] for r in poly]).mean(axis=0)
         key = (int((cen[0] - city.xmin) // chunk), int((city.ymax - cen[1]) // chunk))

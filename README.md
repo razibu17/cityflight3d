@@ -16,6 +16,7 @@ Cities, picked at start-up:
 - **Zürich:** from Wollishofen to Oerlikon, with Altstetten, Witikon and the Uetliberg.
 - **Basel:** with Kleinbasel and Riehen.
 - **Bern:** the old town.
+- **St-Aubin (FR):** the whole commune (OFS 2041), with Les Friques and Villars-le-Grand.
 
 The code is written to be read and learned from: every file starts with an explanation, and the comments explain the *why* as well as the *what*. See [A tour of the code](#a-tour-of-the-code) below.
 
