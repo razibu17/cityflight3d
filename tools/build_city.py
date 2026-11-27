@@ -1198,6 +1198,11 @@ def build_buildings(city, data, dem, records=None):
         top = gmean + wall_h if not minH else max(gmean + wall_h, base + 0.8)
         if minH and H is not None:
             top = max(gmean + H - rh, base + 0.8)
+        # swissBUILDINGS3D buildings: we know the REAL height of the roof's highest point.
+        # Use it directly: "ground + height" overshoots on slopes, because the average
+        # ground along the outline is higher than the building's real base.
+        if r.get("ridge") is not None:
+            top = max(r["ridge"] - rh, base + 2.2)
         # Colours: from OSM if tagged, otherwise random from the palettes above.
         modern = shape == "flat" and levels >= 5
         wc = parse_colour(t.get("building:colour")) or rng.choice(CONCRETE if modern else PLASTER)

@@ -154,8 +154,11 @@ def read_buildings(paths, city, base_alt):
         for i, uid in enumerate(F["UUID"]):
             if F["OBJEKTART"][i] in SKIP_KINDS or not polys[i] or uid in blds:
                 continue
-            blds[uid] = {"kind": F["OBJEKTART"][i], "roofs": [], "walls": [],
-                         "floors": [[ring - off for ring in poly] for poly in polys[i]]}
+            floors = [[ring - off for ring in poly] for poly in polys[i]]
+            pts = np.vstack([r for poly in floors for r in poly])
+            blds[uid] = {"kind": F["OBJEKTART"][i], "roofs": [], "walls": [], "floors": floors,
+                         # the floor's bounding box, grown by 10 m: see the check below
+                         "box": (pts[:, 0].min() - 10, pts[:, 1].min() - 10, pts[:, 0].max() + 10, pts[:, 1].max() + 10)}
         # 2. roofs and walls with a matching UUID join directly; the others wait
         for layer, key in (("Roof", "roofs"), ("Wall", "walls")):
             F, polys = layers[layer]
@@ -163,12 +166,24 @@ def read_buildings(paths, city, base_alt):
                 if F["OBJEKTART"][i] in SKIP_KINDS or not polys[i]:
                     continue
                 pieces = [[ring - off for ring in poly] for poly in polys[i]]
-                rmax = float(F["DACH_MAX"][i]) - base_alt if layer == "Roof" else None
-                rmin = float(F["DACH_MIN"][i]) - base_alt if layer == "Roof" else None
+                # Join the building with the same UUID only if the piece really lies on
+                # it: in the national file, some DIFFERENT buildings share a UUID (e.g.
+                # a house near Crissier and a roof 2 km away), and joining them blindly
+                # made 100 m tall "towers".
                 if uid in blds:
-                    _add(blds[uid], key, pieces, rmax, rmin)
+                    x0, y0, x1, y1 = blds[uid]["box"]
+                    near = [pc for pc in pieces if x0 <= pc[0][:, 0].mean() <= x1 and y0 <= pc[0][:, 1].mean() <= y1]
+                    far = [pc for pc in pieces if not (x0 <= pc[0][:, 0].mean() <= x1 and y0 <= pc[0][:, 1].mean() <= y1)]
+                    if near:
+                        _add(blds[uid], key, near)
+                    for piece in far:  # placed by position, like the loose pieces below
+                        loose.append((key, uid, F["OBJEKTART"][i], [piece]))
                 else:
-                    loose.append((key, uid, F["OBJEKTART"][i], pieces, rmax, rmin))
+                    # One entry can bundle pieces of buildings spread over a large
+                    # area: keep every piece separate, so each one joins the
+                    # building it really sits on (not the one at the bundle's centre).
+                    for piece in pieces:
+                        loose.append((key, uid, F["OBJEKTART"][i], [piece]))
     # 3. spatial join of the loose pieces: which footprint contains the piece's centre?
     ids = [uid for uid, b in blds.items() if b["floors"]]
     shapes = []
@@ -178,7 +193,7 @@ def read_buildings(paths, city, base_alt):
         shapes.append(shapely.union_all(parts).buffer(0.5) if parts else Polygon())
     tree = shapely.STRtree(shapes) if shapes else None
     joined = alone = 0
-    for key, uid, kind, pieces, rmax, rmin in loose:
+    for key, uid, kind, pieces in loose:
         c = np.vstack([poly[0] for poly in pieces]).mean(axis=0)
         hits = tree.query(shapely.Point(c[0], c[1]), predicate="within") if tree is not None else []
         if len(hits):
@@ -186,10 +201,13 @@ def read_buildings(paths, city, base_alt):
             target = ids[min(hits, key=lambda k: shapes[k].area)]
             joined += 1
         else:
-            target = "loose:" + uid
+            # No footprint below it: group it with the other pieces of the same entry
+            # that lie in the same 50 m cell. (Grouping by entry alone would merge
+            # pieces lying kilometres apart into one huge, very tall "building".)
+            target = f"loose:{uid}:{int(c[0] // 50)}_{int(c[1] // 50)}"
             blds.setdefault(target, {"kind": kind, "roofs": [], "walls": [], "floors": []})
             alone += 1
-        _add(blds[target], key, pieces, rmax, rmin)
+        _add(blds[target], key, pieces)
     log(f"  swissBUILDINGS3D pieces: {len(loose)} without matching floor ({joined} joined by position, {alone} on their own)")
     # keep only buildings inside the city rectangle (by footprint centre)
     out = {}
@@ -203,12 +221,15 @@ def read_buildings(paths, city, base_alt):
     return out
 
 
-def _add(b, key, pieces, rmax, rmin):
-    """Add roof or wall pieces to building b; for roofs, widen its roof height range."""
+def _add(b, key, pieces):
+    """Add roof or wall pieces to building b. For roofs, widen its roof height range,
+    measured on the roof surfaces themselves (not the DACH_MAX/DACH_MIN fields,
+    which describe a whole database entry, possibly spread over many buildings)."""
     b[key] += pieces
-    if rmax is not None and np.isfinite(rmax):
-        b["roof_max"] = max(b.get("roof_max", -1e9), rmax)
-        b["roof_min"] = min(b.get("roof_min", 1e9), rmin)
+    if key == "roofs" and pieces:
+        zs = np.concatenate([r[:, 2] for poly in pieces for r in poly])
+        b["roof_max"] = max(b.get("roof_max", -1e9), float(zs.max()))
+        b["roof_min"] = min(b.get("roof_min", 1e9), float(zs.min()))
 
 
 # ----------------------------------------------------------------------------- 3a. OSM-like records
@@ -291,7 +312,9 @@ def make_records(blds, osm_b, city, el_polygons, parse_num):
             tags["roof:height"] = f"{rh:.2f}"
         if b["kind"] in CANOPY_KINDS:
             tags["building"] = "roof"
-        recs.append({"id": n + 1, "tags": tags, "poly": fp, "part": False, "uid": uid})
+        # "ridge" = real height of the highest roof point (same units as the terrain):
+        # build_buildings() puts the far box's top exactly there (see below)
+        recs.append({"id": n + 1, "tags": tags, "poly": fp, "part": False, "uid": uid, "ridge": rmax})
     return recs
 
 
