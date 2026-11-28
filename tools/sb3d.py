@@ -49,6 +49,11 @@ HEADERS = {"User-Agent": "cityflight-osm-viewer/0.1"}
 # swissBUILDINGS3D building kinds ("OBJEKTART") we treat specially
 SKIP_KINDS = {"Unterirdisches Gebaeude"}                 # underground: never visible
 CANOPY_KINDS = {"Offenes Gebaeude", "Flugdach"}          # open buildings, roofs on pillars
+# "Im Bau" = under construction when surveyed. Such places are outdated: e.g. at
+# Plateforme 10 in Lausanne, the file has bare concrete slabs instead of the
+# finished museums, plus walls of the buildings demolished for them. Where
+# OpenStreetMap has a building there, build_buildings() prefers the OSM one.
+SITE_KINDS = {"Im Bau"}
 
 
 def log(*a):
@@ -157,6 +162,8 @@ def read_buildings(paths, city, base_alt):
             floors = [[ring - off for ring in poly] for poly in polys[i]]
             pts = np.vstack([r for poly in floors for r in poly])
             blds[uid] = {"kind": F["OBJEKTART"][i], "roofs": [], "walls": [], "floors": floors,
+                         # the kinds of its roof pieces: all "Im Bau" = construction site (see SITE_KINDS)
+                         "roof_kinds": set(),
                          # the floor's bounding box, grown by 10 m: see the check below
                          "box": (pts[:, 0].min() - 10, pts[:, 1].min() - 10, pts[:, 0].max() + 10, pts[:, 1].max() + 10)}
         # 2. roofs and walls with a matching UUID join directly; the others wait
@@ -176,6 +183,8 @@ def read_buildings(paths, city, base_alt):
                     far = [pc for pc in pieces if not (x0 <= pc[0][:, 0].mean() <= x1 and y0 <= pc[0][:, 1].mean() <= y1)]
                     if near:
                         _add(blds[uid], key, near)
+                        if key == "roofs":
+                            blds[uid]["roof_kinds"].add(F["OBJEKTART"][i])
                     for piece in far:  # placed by position, like the loose pieces below
                         loose.append((key, uid, F["OBJEKTART"][i], [piece]))
                 else:
@@ -205,15 +214,21 @@ def read_buildings(paths, city, base_alt):
             # that lie in the same 50 m cell. (Grouping by entry alone would merge
             # pieces lying kilometres apart into one huge, very tall "building".)
             target = f"loose:{uid}:{int(c[0] // 50)}_{int(c[1] // 50)}"
-            blds.setdefault(target, {"kind": kind, "roofs": [], "walls": [], "floors": []})
+            blds.setdefault(target, {"kind": kind, "roofs": [], "walls": [], "floors": [], "roof_kinds": set()})
             alone += 1
         _add(blds[target], key, pieces)
+        if key == "roofs":
+            blds[target]["roof_kinds"].add(kind)
     log(f"  swissBUILDINGS3D pieces: {len(loose)} without matching floor ({joined} joined by position, {alone} on their own)")
     # keep only buildings inside the city rectangle (by footprint centre)
     out = {}
     for uid, b in blds.items():
         pts = [r for poly in (b["floors"] or b["roofs"] or b["walls"]) for r in poly[:1]]
-        if not pts or not (b["roofs"] or b["walls"]):
+        if not pts or not b["roofs"]:
+            # No roof at all: a real building always has one. These are leftovers,
+            # e.g. the walls of buildings demolished during a construction (see
+            # SITE_KINDS); drawn, they stand as open boxes. Where something was
+            # really built since, OpenStreetMap usually has it (see build_buildings).
             continue
         c = np.vstack(pts).mean(axis=0)
         if city.xmin < c[0] < city.xmax and city.ymin < c[1] < city.ymax:
@@ -314,7 +329,11 @@ def make_records(blds, osm_b, city, el_polygons, parse_num):
             tags["building"] = "roof"
         # "ridge" = real height of the highest roof point (same units as the terrain):
         # build_buildings() puts the far box's top exactly there (see below)
-        recs.append({"id": n + 1, "tags": tags, "poly": fp, "part": False, "uid": uid, "ridge": rmax})
+        recs.append({"id": n + 1, "tags": tags, "poly": fp, "part": False, "uid": uid, "ridge": rmax,
+                     # A construction site when surveyed if ALL its roofs were "Im Bau": then
+                     # OSM may know the finished building. (Walls or a floor marked "Im Bau"
+                     # under a finished roof are fine: e.g. the MCBA in Lausanne.)
+                     "site": bool(b["roof_kinds"]) and b["roof_kinds"] <= SITE_KINDS})
     return recs
 
 

@@ -1102,15 +1102,29 @@ def build_buildings(city, data, dem, records=None):
                 continue
             recs.append({"id": el["id"], "tags": t, "poly": p, "part": is_part})
     if records is not None:
-        # keep an OSM building only if less than 20% of it is covered by swissBUILDINGS3D
-        tree = shapely.STRtree([r["poly"] for r in records])
+        # Keep an OSM building only if less than 20% of it is covered by swissBUILDINGS3D.
+        # Buildings that were under construction when surveyed ("site") don't count:
+        # there, the finished building in OSM is more up to date.
+        solid = [r for r in records if not r.get("site")]
+        tree = shapely.STRtree([r["poly"] for r in solid])
         kept = []
         for r in recs:
-            covered = sum(r["poly"].intersection(records[k]["poly"]).area for k in tree.query(r["poly"]))
+            covered = sum(r["poly"].intersection(solid[k]["poly"]).area for k in tree.query(r["poly"]))
             if covered < 0.2 * r["poly"].area:
                 kept.append(r)
-        log(f"  OSM buildings kept where swissBUILDINGS3D has none: {len(kept)}")
-        recs = list(records) + kept
+        # ... and a construction site that OSM covers (30% or more) gives way to OSM
+        sites = [r for r in records if r.get("site")]
+        dropped = 0
+        if kept and sites:
+            ktree = shapely.STRtree([r["poly"] for r in kept])
+            for r in sites:
+                over = sum(r["poly"].intersection(kept[k]["poly"]).area for k in ktree.query(r["poly"]))
+                if over >= 0.3 * r["poly"].area:
+                    r["drop"] = True
+                    dropped += 1
+        log(f"  OSM buildings kept where swissBUILDINGS3D has none: {len(kept)}"
+            f" ({dropped} construction sites replaced by the finished OSM building)")
+        recs = [r for r in records if not r.get("drop")] + kept
     parts = [r for r in recs if r["part"]]
     blds = [r for r in recs if not r["part"]]
     # Find, for each part, the building that contains it. An STRtree is a spatial
