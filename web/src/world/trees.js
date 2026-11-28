@@ -226,15 +226,33 @@ function addTreeShader(mat, time, noise) {
   mat.customProgramCacheKey = () => 'cf-trees-v2';
 }
 
-/** trees.bin: float32 [x, y, z, height, type] -> chunked InstancedMeshes */
-// trees.bin holds 5 floats per tree (type 0 = broadleaf, 1 = conifer). We pick
-// a variant per tree, group trees per 500 m chunk and variant, and create one
-// InstancedMesh per group.
+/**
+ * trees.bin.gz (see build_city.py): uint32 n, then n int16 x, n int16 z (both in
+ * steps of 25 cm), n uint8 heights (steps of 10 cm), n uint8 types
+ * (0 = broadleaf, 1 = conifer). Returns the older, simpler layout: 5 floats per
+ * tree [x, y, z, height, type], with y = the ground height from heightAt.
+ */
+function unpackTrees(buf, heightAt) {
+  const n = new Uint32Array(buf, 0, 1)[0];
+  // slice() copies the bytes, so each typed array starts at a properly aligned position
+  const xs = new Int16Array(buf.slice(4, 4 + 2 * n)), zs = new Int16Array(buf.slice(4 + 2 * n, 4 + 4 * n));
+  const hs = new Uint8Array(buf, 4 + 4 * n, n), ts = new Uint8Array(buf, 4 + 5 * n, n);
+  const a = new Float32Array(5 * n);
+  for (let i = 0; i < n; i++) {
+    const x = xs[i] * 0.25, z = zs[i] * 0.25;
+    a.set([x, heightAt ? heightAt(x, z) : 0, z, hs[i] * 0.1, ts[i]], 5 * i);
+  }
+  return a;
+}
+
+/** trees.bin.gz -> chunked InstancedMeshes */
+// We pick a variant per tree, group trees per 500 m chunk and variant, and
+// create one InstancedMesh per group.
 //   time     = the shared clock uniform (wind)
 //   noise    = the noise texture (leaf clumps)
 //   heightAt = height of the terrain as drawn (terrain.js), so trees stand ON it
 export function buildTrees(buf, meta, time, noise, heightAt) {
-  const a = new Float32Array(buf);
+  const a = unpackTrees(buf, heightAt);
   const n = a.length / 5;
   const group = new THREE.Group();
   if (!n) return group;

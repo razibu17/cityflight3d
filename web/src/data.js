@@ -20,6 +20,37 @@ export async function loadGzJSON(url) {
   const stream = r.body.pipeThrough(new DecompressionStream('gzip'));
   return JSON.parse(await new Response(stream).text());
 }
+// The same for binary files (.bin.gz): the unpacked bytes as an ArrayBuffer.
+export async function loadGzBin(url) {
+  const r = await fetchOk(url);
+  return new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+
+// The pipeline stores 16-bit grids as "byte planes": first the low byte of every
+// value, then the high byte of every value (it compresses better, see
+// byte_planes in build_city.py). This puts each value back together.
+export function fromBytePlanes(buf) {
+  const b = new Uint8Array(buf), n = b.length / 2, q = new Uint16Array(n);
+  for (let i = 0; i < n; i++) q[i] = b[i] | (b[n + i] << 8);
+  return q;
+}
+
+// terrain.bin.gz: each value is the difference to the cell on its left (see
+// pack_grid in build_city.py). Adding them up again, row by row, gives the
+// heights back. "& 0xffff" undoes the wrap-around of negative differences.
+export function unpackGrid(buf, cols) {
+  const q = fromBytePlanes(buf);
+  for (let i = 0; i < q.length; i += cols)
+    for (let j = 1; j < cols; j++) q[i + j] = (q[i + j - 1] + q[i + j]) & 0xffff;
+  return q;
+}
+
+// surface.bin.gz stores "surface minus terrain": add the terrain back.
+export function unpackSurface(buf, terrainQ) {
+  const q = fromBytePlanes(buf);
+  for (let i = 0; i < q.length; i++) q[i] = (q[i] + terrainQ[i]) & 0xffff;
+  return q;
+}
 
 /** Uint16-encoded grid -> Float32 heights. Row 0 = north (smallest z). */
 // A HeightField is the browser-side twin of the height grids made by the
@@ -30,7 +61,8 @@ export async function loadGzJSON(url) {
 export class HeightField {
   constructor(buf, { cols, rows, res, x0, z0, hmin, hscale }) {
     // Typed arrays (Uint16Array, Float32Array...) view raw bytes as numbers: very fast and memory-friendly.
-    const q = new Uint16Array(buf);
+    // buf: the raw file contents, or values already unpacked (a Uint16Array)
+    const q = buf instanceof Uint16Array ? buf : new Uint16Array(buf);
     this.data = new Float32Array(q.length);
     for (let i = 0; i < q.length; i++) this.data[i] = hmin + q[i] * hscale;
     Object.assign(this, { cols, rows, res, x0, z0 });

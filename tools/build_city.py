@@ -69,6 +69,7 @@ from shapely.geometry.polygon import orient
 from shapely.ops import linemerge, polygonize, unary_union
 
 import sb3d  # swissBUILDINGS3D reader (tools/sb3d.py)
+import gwr  # floor counts from the federal building register (tools/gwr.py)
 
 # numpy prints a warning when it averages an array that only contains NaN
 # ("Not a Number" = missing value). That is expected here, so we silence it.
@@ -432,6 +433,41 @@ def enc_u16(a):
     return q, hmin, hscale
 
 
+# ---- smaller files ---------------------------------------------------------------
+# Every data file is gzip-compressed (the browser unpacks it with
+# DecompressionStream, see web/src/data.js). mtime=0 keeps the files identical
+# from one build to the next when nothing changed.
+def write_gz(path, data):
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    with open(path, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=9, mtime=0) as f:
+        f.write(data)
+
+
+# gzip finds repeated byte patterns. A height grid has few exact repeats, but
+# neighbouring cells have almost the same height. So we store, for each cell,
+# only the DIFFERENCE to the cell on its left (small numbers, which repeat a lot),
+# and put all low bytes first, then all high bytes ("byte planes": the high
+# bytes are nearly all 0 or 255 and compress very well). About 2x smaller.
+def byte_planes(q):
+    """uint16 array -> bytes: all low bytes, then all high bytes."""
+    b = np.ascontiguousarray(q, dtype="<u2").view(np.uint8).reshape(-1, 2)
+    return b[:, 0].tobytes() + b[:, 1].tobytes()
+
+
+def pack_grid(q, cols):
+    """uint16 grid (row after row) -> row differences as byte planes."""
+    g = q.reshape(-1, cols).astype(np.int32)
+    g[:, 1:] = np.diff(g, axis=1)  # keep the first column, then differences
+    return byte_planes((g & 0xFFFF).astype("<u2"))  # & 0xFFFF: negative numbers wrap around
+
+
+# Old file names from before the files were compressed: removed when a city is
+# rebuilt, so no stale copies stay behind.
+OLD_FILES = ["terrain.bin", "surface.bin", "far.bin", "water.bin", "trees.bin", "roads.bin",
+             "bridges.json", "labels.json"]
+
+
 # ----------------------------------------------------------------------------- OSM geometry
 # ---------------------------------------------------------------------------
 # OpenStreetMap (OSM) in one paragraph: the map is made of
@@ -444,6 +480,7 @@ def enc_u16(a):
 #
 # coords_of: list of {"lat", "lon"} -> numpy array of local (x, y) metres.
 # ---------------------------------------------------------------------------
+
 def coords_of(geom, city):
     g = [p for p in geom if p]
     if not g:
@@ -1124,6 +1161,12 @@ def build_buildings(city, data, dem, records=None):
                     dropped += 1
         log(f"  OSM buildings kept where swissBUILDINGS3D has none: {len(kept)}"
             f" ({dropped} construction sites replaced by the finished OSM building)")
+        # Real floor counts for these OSM-only buildings, from the federal
+        # building register (cantons listed under "gwr" in tools/cities.json).
+        floors = gwr.floors_for([r["poly"] for r in kept], city, city.cfg.get("gwr", []), CACHE / "gwr", log)
+        for r, f in zip(kept, floors):
+            r["gwr_levels"] = f
+        log(f"  floor counts from the building register: {sum(f is not None for f in floors)} of {len(kept)}")
         recs = [r for r in records if not r.get("drop")] + kept
     parts = [r for r in recs if r["part"]]
     blds = [r for r in recs if not r["part"]]
@@ -1169,6 +1212,10 @@ def build_buildings(city, data, dem, records=None):
         # Read whatever OSM knows: total height, number of floors, height of the bottom (for overhangs).
         H = parse_num(t.get("height"))
         L = parse_num(t.get("building:levels"))
+        # The building register knows the real number of floors: it wins over
+        # OSM's "building:levels" (often guessed), but not over a measured "height".
+        if r.get("gwr_levels") and H is None:
+            L = r["gwr_levels"]
         minH = parse_num(t.get("min_height"))
         if minH is None and parse_num(t.get("building:min_level")) is not None:
             minH = parse_num(t.get("building:min_level")) * FLOOR_H
@@ -1489,10 +1536,10 @@ def export_roads(city, env, out):
         table.append((start, len(c), k, 0))
         start += len(c)
     pts = np.concatenate([c for _, c in lines]) if lines else np.zeros((0, 2))
-    with open(out / "roads.bin", "wb") as f:
-        f.write(struct.pack("<II", len(lines), len(pts)))
-        f.write(np.array(table, dtype="<u4").reshape(-1, 4).tobytes())
-        f.write(np.column_stack([pts[:, 0], -pts[:, 1]]).astype("<f4").tobytes())  # client z = -north
+    write_gz(out / "roads.bin.gz",
+             struct.pack("<II", len(lines), len(pts))
+             + np.array(table, dtype="<u4").reshape(-1, 4).tobytes()
+             + np.column_stack([pts[:, 0], -pts[:, 1]]).astype("<f4").tobytes())  # client z = -north
     log(f"  roads: {len(lines)} lines, {len(pts)} points, {len(names)} classes")
     return names
 
@@ -1917,6 +1964,8 @@ def build(cfg):
     city = City(cfg)
     out = OUT_ROOT / city.id
     out.mkdir(parents=True, exist_ok=True)
+    for name in OLD_FILES:
+        (out / name).unlink(missing_ok=True)
     log(f"== {cfg['name']}: {city.cols * RES / 1000:.1f} x {city.rows * RES / 1000:.1f} km, grid {city.cols}x{city.rows}")
 
     log("- terrain (swissALTI3D)")
@@ -2091,10 +2140,8 @@ out center tags;"""
     # Binary file layout (little-endian): [number of vertices, number of indices]
     # as 2 uint32, then 6 float32 per vertex (x, y, z, shore, flowX, flowZ), then
     # the uint32 triangle indices. The browser reads this with typed arrays.
-    with open(out / "water.bin", "wb") as f:
-        f.write(struct.pack("<II", len(wverts), len(widx)))
-        f.write(wverts.astype("<f4").tobytes())
-        f.write(widx.tobytes())
+    write_gz(out / "water.bin.gz", struct.pack("<II", len(wverts), len(widx))
+             + wverts.astype("<f4").tobytes() + widx.tobytes())
     log(f"  water: {wmask.sum()} cells, mesh {len(wverts)} verts, lake level {lake_level}")
 
     log("- buildings (swissBUILDINGS3D)")
@@ -2153,15 +2200,22 @@ out center tags;"""
 
     log("- trees")
     trees = build_trees(city, osm_e, classes, blocked, gpx, terrain)
-    trees.astype("<f4").tofile(out / "trees.bin")
+    # trees.bin.gz: 6 bytes per tree instead of 20, as "planes" (all x, then all z, ...):
+    #   int16 x, int16 z (in steps of 25 cm), uint8 height (steps of 10 cm), uint8 type.
+    # The browser puts each tree on the terrain itself, so the height of the ground isn't stored.
+    tx = np.clip(np.round(trees[:, 0] / 0.25), -32768, 32767).astype("<i2")
+    tz = np.clip(np.round(trees[:, 2] / 0.25), -32768, 32767).astype("<i2")
+    th = np.clip(np.round(trees[:, 3] / 0.1), 0, 255).astype("u1")
+    write_gz(out / "trees.bin.gz", struct.pack("<I", len(trees)) + tx.tobytes() + tz.tobytes()
+             + th.tobytes() + trees[:, 4].astype("u1").tobytes())
     log(f"  trees: {len(trees)}")
 
     log("- bridges")
-    (out / "bridges.json").write_text(json.dumps(build_bridges(city, osm_e, dem, wmask), separators=(",", ":")))
+    write_gz(out / "bridges.json.gz", json.dumps(build_bridges(city, osm_e, dem, wmask), separators=(",", ":")))
 
     log("- labels")
     labels = build_labels(city, osm_l, surface)
-    (out / "labels.json").write_text(json.dumps(labels, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    write_gz(out / "labels.json.gz", json.dumps(labels, ensure_ascii=False, separators=(",", ":")))
 
     log("- far terrain")
     far, fxs = load_far(city)
@@ -2175,13 +2229,16 @@ out center tags;"""
     fcol = far_colours(far + base_alt, FAR_STEP, lake_level + base_alt if lake_level is not None else None)
     fcol.save(out / "far.jpg", quality=85)
     fq, fmin, fscale = enc_u16(far)
-    fq.tofile(out / "far.bin")
+    write_gz(out / "far.bin.gz", fq.astype("<u2").tobytes())
 
     # Terrain and surface grids as compact uint16 files (see enc_u16).
     tq, tmin, tscale = enc_u16(terrain)
-    tq.tofile(out / "terrain.bin")
-    sq = np.clip(np.round((surface - tmin) / tscale), 0, 65535).astype("<u2")
-    sq.tofile(out / "surface.bin")
+    # terrain.bin.gz: row differences (see pack_grid). surface.bin.gz: the
+    # difference between surface and terrain, which is 0 everywhere except on
+    # roofs and trees, so it compresses to almost nothing.
+    write_gz(out / "terrain.bin.gz", pack_grid(tq, city.cols))
+    sq = np.clip(np.round((surface - tmin) / tscale), 0, 65535).astype(np.int32)
+    write_gz(out / "surface.bin.gz", byte_planes(((sq - tq.astype(np.int32)) & 0xFFFF).astype("<u2")))
 
     # tall water jets (OSM fountain=jet_water, e.g. Geneva's Jet d'eau)
     fountains = []

@@ -82,50 +82,114 @@ export class DetailedBuildings {
   }
 
   /**
-   * Binary layout (see write_detail_chunks in tools/sb3d.py):
-   *   uint32 nWallVerts, uint32 nRoofVerts
-   *   walls: per vertex 3 float32 position, 2 float32 uv, 4 bytes (r, g, b, facade style)
-   *   roofs: per vertex 3 float32 position, 4 bytes (r, g, b, unused)
-   * Every 3 vertices form a triangle.
+   * Binary layout: see pack_chunk() in tools/sb3d.py. In short:
+   *   "B3D2", uint32 nWallCorners, nWallIdx, nRoofCorners, nRoofIdx,
+   *   float32 x0, y0, z0, step, then for walls and then roofs: the distinct
+   *   corners (position, wall texture uv, colour) and, for every triangle
+   *   corner, the number of its distinct corner. Each column of numbers is
+   *   stored as "byte planes" and positions / numbers as differences to the
+   *   previous one: this compresses much better.
    */
   buildMeshes(buf) {
-    const [nw, nr] = new Uint32Array(buf, 0, 2);
-    const dv = new DataView(buf);
+    const [nw, nwi, nr, nri] = new Uint32Array(buf, 4, 4);
+    const [x0, y0, z0, step] = new Float32Array(buf, 20, 4);
+    const bytes = new Uint8Array(buf);
+    let o = 36; // reading position in the file
+    // Read `cols` columns of n numbers of `size` bytes (byte planes: all first
+    // bytes of every column, then all second bytes...). Returns plain numbers.
+    const planes = (n, cols, size, signed) => {
+      const out = [];
+      for (let c = 0; c < cols; c++) {
+        const v = new Float64Array(n);
+        for (let i = 0; i < n; i++) {
+          let x = 0;
+          for (let k = 0; k < size; k++) x += bytes[o + (k * cols + c) * n + i] * 2 ** (8 * k);
+          if (signed && x >= 2 ** (8 * size - 1)) x -= 2 ** (8 * size); // negative numbers
+          v[i] = x;
+        }
+        out.push(v);
+      }
+      o += n * cols * size;
+      return out;
+    };
+    // positions: differences -> running sums (wrapping at 65536 like uint16) -> metres
+    const positions = (n) => {
+      const [dx, dy, dz] = planes(n, 3, 2, false), pos = new Float32Array(n * 3);
+      let x = 0, y = 0, z = 0;
+      for (let i = 0; i < n; i++) {
+        x = (x + dx[i]) % 65536; y = (y + dy[i]) % 65536; z = (z + dz[i]) % 65536;
+        pos[3 * i] = x0 + x * step; pos[3 * i + 1] = y0 + y * step; pos[3 * i + 2] = z0 + z * step;
+      }
+      return pos;
+    };
+    // triangle corner numbers: differences -> running sums
+    const indices = (n) => {
+      const [d] = planes(n, 1, 4, true), idx = new Uint32Array(n);
+      let k = 0;
+      for (let i = 0; i < n; i++) idx[i] = k += d[i];
+      return idx;
+    };
+    // sRGB colour bytes -> linear values for lighting (see data.js)
+    const colours = (r, g, b) => {
+      const col = new Float32Array(r.length * 3);
+      for (let i = 0; i < r.length; i++) { col[3 * i] = byteLinear(r[i]); col[3 * i + 1] = byteLinear(g[i]); col[3 * i + 2] = byteLinear(b[i]); }
+      return col;
+    };
+    // Shared corners would also share (= smooth) their lighting normals, but
+    // buildings need sharp edges: toNonIndexed() gives every triangle its own
+    // 3 corners again, then each triangle gets one flat normal.
+    const finish = (g) => {
+      // Rounding positions to 1 cm can squash a very thin triangle flat (zero
+      // area). Its normal would be (0, 0, 0), which the shader can't normalise:
+      // the result is "NaN" (not a number), and the glow (bloom) effect smears
+      // such pixels into flickering black rectangles. So we drop those triangles.
+      const p = g.attributes.position.array, idx = g.index.array, keep = [];
+      for (let t = 0; t < idx.length; t += 3) {
+        const a = 3 * idx[t], b = 3 * idx[t + 1], c = 3 * idx[t + 2];
+        const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+        const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+        // cross product = twice the triangle's area, as a vector
+        const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        if (nx * nx + ny * ny + nz * nz > 1e-10) keep.push(idx[t], idx[t + 1], idx[t + 2]);
+      }
+      g.setIndex(new THREE.BufferAttribute(new Uint32Array(keep), 1));
+      const flat = g.toNonIndexed();
+      g.dispose();
+      flat.computeVertexNormals();
+      flat.computeBoundingSphere();
+      return flat;
+    };
     const out = [];
-    // ---- walls: 24 bytes per vertex
-    if (nw) {
-      const pos = new Float32Array(nw * 3), uv = new Float32Array(nw * 2), col = new Float32Array(nw * 3), sty = new Float32Array(nw);
-      let o = 8;
-      for (let i = 0; i < nw; i++, o += 24) {
-        pos[3 * i] = dv.getFloat32(o, true); pos[3 * i + 1] = dv.getFloat32(o + 4, true); pos[3 * i + 2] = dv.getFloat32(o + 8, true);
-        uv[2 * i] = dv.getFloat32(o + 12, true); uv[2 * i + 1] = dv.getFloat32(o + 16, true);
-        // colours are stored as sRGB bytes; lighting needs linear values (see data.js)
-        col[3 * i] = byteLinear(dv.getUint8(o + 20)); col[3 * i + 1] = byteLinear(dv.getUint8(o + 21)); col[3 * i + 2] = byteLinear(dv.getUint8(o + 22));
-        sty[i] = dv.getUint8(o + 23);
+    // ---- walls
+    {
+      const pos = positions(nw);
+      const [u, v] = planes(nw, 2, 2, true);
+      const [r, gg, b, style] = planes(nw, 4, 1, false);
+      const idx = indices(nwi);
+      if (nwi) {
+        const uv = new Float32Array(nw * 2);
+        for (let i = 0; i < nw; i++) { uv[2 * i] = u[i] / 512; uv[2 * i + 1] = v[i] / 512; }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+        g.setAttribute('color', new THREE.BufferAttribute(colours(r, gg, b), 3));
+        g.setAttribute('fstyle', new THREE.BufferAttribute(Float32Array.from(style), 1)); // facade style, read by the wall shader
+        g.setIndex(new THREE.BufferAttribute(idx, 1));
+        out.push(new THREE.Mesh(finish(g), this.mats.walls));
       }
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-      g.setAttribute('fstyle', new THREE.BufferAttribute(sty, 1)); // facade style, read by the wall shader
-      g.computeVertexNormals(); // non-indexed: one flat normal per triangle
-      g.computeBoundingSphere();
-      out.push(new THREE.Mesh(g, this.mats.walls));
     }
-    // ---- roofs: 16 bytes per vertex
-    if (nr) {
-      const pos = new Float32Array(nr * 3), col = new Float32Array(nr * 3);
-      let o = 8 + nw * 24;
-      for (let i = 0; i < nr; i++, o += 16) {
-        pos[3 * i] = dv.getFloat32(o, true); pos[3 * i + 1] = dv.getFloat32(o + 4, true); pos[3 * i + 2] = dv.getFloat32(o + 8, true);
-        col[3 * i] = byteLinear(dv.getUint8(o + 12)); col[3 * i + 1] = byteLinear(dv.getUint8(o + 13)); col[3 * i + 2] = byteLinear(dv.getUint8(o + 14));
+    // ---- roofs
+    {
+      const pos = positions(nr);
+      const [r, gg, b] = planes(nr, 3, 1, false);
+      const idx = indices(nri);
+      if (nri) {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        g.setAttribute('color', new THREE.BufferAttribute(colours(r, gg, b), 3));
+        g.setIndex(new THREE.BufferAttribute(idx, 1));
+        out.push(new THREE.Mesh(finish(g), this.mats.roofs));
       }
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-      g.computeVertexNormals();
-      g.computeBoundingSphere();
-      out.push(new THREE.Mesh(g, this.mats.roofs));
     }
     for (const m of out) { m.castShadow = m.receiveShadow = true; m.matrixAutoUpdate = false; }
     return out;

@@ -472,18 +472,82 @@ def fill_walls(b, ground):
     return out
 
 
+def _unique(rows):
+    """Merge identical corners. rows: (n, k) integers.
+    Returns (the distinct rows, in order of first use; for each input row, the
+    number of its distinct row). Triangles share many corners, so this saves
+    about a third of the data."""
+    if not len(rows):
+        return rows, np.zeros(0, np.int64)
+    u, first, inv = np.unique(rows, axis=0, return_index=True, return_inverse=True)
+    order = np.argsort(first)  # first-use order: neighbours stay together (compresses better)
+    rank = np.empty_like(order)
+    rank[order] = np.arange(len(order))
+    return u[order], rank[inv.ravel()]
+
+
+def _planes(a, dtype):
+    """Columns of `a` one after another ("planes"), each column's bytes split
+    the same way: all 1st bytes, then all 2nd bytes... gzip compresses
+    such sorted-by-kind data much better than mixed records."""
+    a = np.ascontiguousarray(np.asarray(a).astype(dtype).T)
+    size = np.dtype(dtype).itemsize
+    return b"".join(a.view(np.uint8).reshape(len(a), -1, size)[:, :, k].tobytes()
+                    for k in range(size)) if a.size else b""
+
+
+def pack_chunk(W, R):
+    """Pack one chunk's wall and roof triangles into a compact byte string.
+
+    W: rows of (x, y, z, u, v, r, g, b, style), R: rows of (x, y, z, r, g, b),
+    3 rows per triangle. Layout (little-endian; read by web/src/world/detailed.js):
+      "B3D2", uint32 nWallCorners, nWallIdx, nRoofCorners, nRoofIdx
+      float32 x0, y0, z0, step     positions = (x0, y0, z0) + stored * step
+      walls: corners as planes: x, y, z (uint16, difference to the previous
+             corner), u, v (int16, 1/512 texture), r, g, b, style (uint8);
+             then the triangle corner numbers (int32, difference to the previous)
+      roofs: x, y, z (uint16 differences), r, g, b (uint8); corner numbers
+    Every plane is split into byte planes (see _planes)."""
+    P = np.vstack([W[:, :3], R[:, :3]]) if len(W) + len(R) else np.zeros((1, 3))
+    lo = P.min(axis=0)
+    # 1 cm steps, coarser only if the chunk is more than 655 m high or wide
+    step = max(0.01, float((P.max(axis=0) - lo).max()) / 65535)
+    out = []
+    for M, ncol in ((W, 9), (R, 6)):
+        q = np.round((M[:, :3] - lo) / step).astype(np.int64)
+        # Rounding can squash a very thin triangle flat (zero area): it would get
+        # no valid lighting normal in the browser (black flickering squares), so drop it.
+        t = q.reshape(-1, 3, 3)
+        ok = np.abs(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])).sum(axis=1) > 0
+        ok = np.repeat(ok, 3)
+        q, M = q[ok], M[ok]
+        if ncol == 9:
+            uv = np.clip(np.round(M[:, 3:5] * 512), -32768, 32767).astype(np.int64)
+            rows = np.column_stack([q, uv, M[:, 5:9].astype(np.int64)])
+        else:
+            rows = np.column_stack([q, M[:, 3:6].astype(np.int64)])
+        U, idx = _unique(rows)
+        # differences to the previous corner / number: small values, many repeats
+        dq = np.diff(U[:, :3], axis=0, prepend=0) & 0xFFFF
+        di = np.diff(idx, prepend=0)
+        out.append((len(U), len(idx), _planes(dq, "<u2")
+                    + (_planes(U[:, 3:5], "<i2") + _planes(U[:, 5:9], "u1") if ncol == 9
+                       else _planes(U[:, 3:6], "u1"))
+                    + _planes(di, "<i4")))
+    (nw, nwi, wbytes), (nr, nri, rbytes) = out
+    return (b"B3D2" + struct.pack("<IIII", nw, nwi, nr, nri) + struct.pack("<4f", *lo, step)
+            + wbytes + rbytes)
+
+
 def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h):
     """Write the real triangles of every building, grouped by 500 m chunk.
 
     info: {uid: {"wc", "rc", "style"}} wall colour, roof colour and facade style
     chosen by build_buildings() (so near and far versions look the same).
 
-    File layout of b3d/<cx>_<cz>.bin.gz (little-endian, gzip-compressed):
-      uint32 nWallVerts, uint32 nRoofVerts
-      walls: nWallVerts x (3 float32 position, 2 float32 texture uv, 4 uint8 r g b style)
-      roofs: nRoofVerts x (3 float32 position, 4 uint8 r g b 0)
-    Positions are browser coordinates (x, y up, z = -north); every 3 vertices
-    make one triangle, facing outwards / upwards."""
+    Positions are browser coordinates (x, y up, z = -north); every 3 corners
+    make one triangle, facing outwards / upwards. See pack_chunk() for the
+    file layout of b3d/<cx>_<cz>.bin.gz."""
     tex_w, tex_h = 12.0, 4 * floor_h  # the facade texture covers 4 bays of 3 m x 4 floors
     walls, roofs = {}, {}
     synthesized = 0  # buildings that got missing walls added (see fill_walls)
@@ -505,6 +569,7 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h):
         cen = np.vstack([r for poly in wall_polys + b["roofs"] for r in poly]).mean(axis=0)
         key = (int((cen[0] - city.xmin) // chunk), int((city.ymax - cen[1]) // chunk))
         wl, rl = walls.setdefault(key, []), roofs.setdefault(key, [])
+        bw = []  # this building's wall corners (moved to wl below)
         wr, wg, wb = _rgb(inf["wc"])
         rr, rg, rb = _rgb(inf["rc"])
         for poly in wall_polys:
@@ -528,8 +593,16 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h):
                 tl = np.linalg.norm(t)
                 t = t / tl if tl > 1e-6 else np.array([1.0, 0.0])
                 for p in tri:
-                    wl.append((p[0], p[2], -p[1], (p[0] * t[0] + p[1] * t[1]) / tex_w, (p[2] - g) / tex_h,
-                               wr, wg, wb, inf["style"]))
+                    bw.append([p[0], p[2], -p[1], (p[0] * t[0] + p[1] * t[1]) / tex_w, (p[2] - g) / tex_h,
+                               wr, wg, wb, inf["style"]])
+        if bw:
+            # u (metres along the wall / 12) can reach +-500 far from the city
+            # centre. The facade texture repeats every 1.0 in u, so we can subtract
+            # a whole number per building: small numbers fit in pack_chunk's int16.
+            shift = math.floor(min(v[3] for v in bw))
+            for v in bw:
+                v[3] -= shift
+            wl.extend(bw)
         for poly in b["roofs"]:
             for a, bb, c in _triangles(poly):
                 nrm = np.cross(bb - a, c - a)
@@ -543,23 +616,13 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h):
     for f in out_dir.glob("*.bin.gz"):
         f.unlink()
     index, total = [], 0
-    wdt = np.dtype([("p", "<f4", 3), ("uv", "<f4", 2), ("c", "u1", 4)])
-    rdt = np.dtype([("p", "<f4", 3), ("c", "u1", 4)])
     for key in sorted(set(walls) | set(roofs)):
-        W, R = walls.get(key, []), roofs.get(key, [])
-        wa = np.zeros(len(W), wdt)
-        if W:
-            w = np.array(W, dtype=np.float64)
-            wa["p"], wa["uv"], wa["c"] = w[:, 0:3], w[:, 3:5], w[:, 5:9]
-        ra = np.zeros(len(R), rdt)
-        if R:
-            r = np.array(R, dtype=np.float64)
-            ra["p"], ra["c"][:, :3] = r[:, 0:3], r[:, 3:6]
-        data = struct.pack("<II", len(wa), len(ra)) + wa.tobytes() + ra.tobytes()
-        with gzip.open(out_dir / f"{key[0]}_{key[1]}.bin.gz", "wb", compresslevel=6) as fh:
-            fh.write(data)
-        index.append([key[0], key[1], (len(wa) + len(ra)) // 3])
-        total += (len(wa) + len(ra)) // 3
+        W = np.array(walls.get(key, []), dtype=np.float64).reshape(-1, 9)
+        R = np.array(roofs.get(key, []), dtype=np.float64).reshape(-1, 6)
+        with open(out_dir / f"{key[0]}_{key[1]}.bin.gz", "wb") as raw,                 gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=9, mtime=0) as fh:
+            fh.write(pack_chunk(W, R))
+        index.append([key[0], key[1], (len(W) + len(R)) // 3])
+        total += (len(W) + len(R)) // 3
     log(f"  detailed meshes: {len(index)} chunks, {total:,} triangles "
         f"({synthesized} buildings got missing walls added under their roof edges)")
     return index

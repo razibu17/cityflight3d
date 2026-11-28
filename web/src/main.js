@@ -24,7 +24,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 
-import { loadJSON, loadBin, loadGzJSON, HeightField } from './data.js';
+import { loadJSON, loadGzBin, loadGzJSON, unpackGrid, unpackSurface, HeightField } from './data.js';
 import { HAZE_DENSITY } from './fx/haze.js';
 import { atmoUniforms, createSkyDome, applyTimeOfDay } from './fx/sky.js';
 import { makeFacadeTextures, makeNoiseTexture, makeGroundDetailTextures } from './world/textures.js';
@@ -244,13 +244,14 @@ async function loadCity(id) {
   const tl = new THREE.TextureLoader();
   // Start ALL downloads at once (in parallel); each is a Promise.
   const jobs = {
-    terrain: loadBin(base + 'terrain.bin'), surface: loadBin(base + 'surface.bin'), far: loadBin(base + 'far.bin'),
-    water: loadBin(base + 'water.bin'), trees: loadBin(base + 'trees.bin'),
-    buildings: loadGzJSON(base + 'buildings.json.gz'), bridges: loadJSON(base + 'bridges.json'),
-    labels: loadJSON(base + 'labels.json'),
+    // every data file is gzip-compressed (.gz): loadGzBin / loadGzJSON unpack it
+    terrain: loadGzBin(base + 'terrain.bin.gz'), surface: loadGzBin(base + 'surface.bin.gz'), far: loadGzBin(base + 'far.bin.gz'),
+    water: loadGzBin(base + 'water.bin.gz'), trees: loadGzBin(base + 'trees.bin.gz'),
+    buildings: loadGzJSON(base + 'buildings.json.gz'), bridges: loadGzJSON(base + 'bridges.json.gz'),
+    labels: loadGzJSON(base + 'labels.json.gz'),
     ground: tl.loadAsync(base + 'ground.jpg'), farTex: tl.loadAsync(base + 'far.jpg'),
-    // sharp roads: optional, so cities built with an older pipeline still load (.catch -> null)
-    roads: loadBin(base + 'roads.bin').catch(() => null),
+    // sharp roads: optional (.catch -> null: the city still loads without them)
+    roads: loadGzBin(base + 'roads.bin.gz').catch(() => null),
     groundBase: tl.loadAsync(base + 'ground_base.jpg').catch(() => null),
     groundDetail: tl.loadAsync(base + 'ground_detail.jpg').catch(() => null), // optional too
   };
@@ -263,8 +264,10 @@ async function loadCity(id) {
   // All objects of this city go into one group, so unloading = removing one group.
   const group = new THREE.Group();
   const g = meta.grid;
-  const terrainHF = new HeightField(d.terrain, g);
-  const surface = new HeightField(d.surface, g);
+  // unpack the two height grids (see unpackGrid / unpackSurface in data.js)
+  const terrainQ = unpackGrid(d.terrain, g.cols);
+  const terrainHF = new HeightField(terrainQ, g);
+  const surface = new HeightField(unpackSurface(d.surface, terrainQ), g);
   const f = meta.far;
   const farHF = new HeightField(d.far, { cols: f.n, rows: f.n, res: f.step, x0: -f.half, z0: -f.half, hmin: f.hmin, hscale: f.hscale });
 
