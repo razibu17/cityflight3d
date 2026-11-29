@@ -70,6 +70,7 @@ from shapely.ops import linemerge, polygonize, unary_union
 
 import sb3d  # swissBUILDINGS3D reader (tools/sb3d.py)
 import gwr  # floor counts from the federal building register (tools/gwr.py)
+import cadastre  # up-to-date building outlines from the cadastral survey (tools/cadastre.py)
 
 # numpy prints a warning when it averages an array that only contains NaN
 # ("Not a Number" = missing value). That is expected here, so we silence it.
@@ -245,6 +246,9 @@ class City:
         # 'core' = the start-view target; buildings near it get more floors (city centre).
         tx, ty = self.proj(*cfg["start"]["target"][:2])
         self.core = (float(tx), float(ty))
+        # How recent each data source is (filled in while building, saved in
+        # meta.json and shown on the city cards of the start menu).
+        self.sources = {}
 
     # GPS degrees -> local metres (x east, y north). Works on single numbers and on whole arrays.
     def proj(self, lon, lat):
@@ -318,11 +322,13 @@ def load_dem(city):
     log(f"  DEM: {len(tiles)} tiles listed, mosaic {ek1 - ek0 + 1}x{nk1 - nk0 + 1} km")
     # Start with NaN (missing) everywhere; tiles fill it in. 500 px per km at 2 m.
     mosaic = np.full(((nk1 - nk0 + 1) * 500, (ek1 - ek0 + 1) * 500), np.nan, np.float32)
+    years = []  # survey year of every tile used (shown in the start menu)
     for ek in range(ek0, ek1 + 1):
         for nk in range(nk0, nk1 + 1):
             t = tiles.get((ek, nk))
             if not t:
                 continue
+            years.append(t[0])
             raw = http_get(t[1], CACHE / "dem" / t[1].rsplit("/", 1)[1])
             if raw is None:
                 continue
@@ -344,7 +350,17 @@ def load_dem(city):
     # Fill any remaining holes with the lowest height, so later maths never sees NaN.
     if np.isnan(dem).any():
         dem[np.isnan(dem)] = np.nanmin(dem)
+    city.sources["terrain"] = year_range(years)
     return dem.astype(np.float64)
+
+
+def year_range(years):
+    """[2016, 2023, 2023, 2023] -> "2016–2023" (or "2023" if all the same; None if empty)."""
+    years = [int(y) for y in years if y]
+    if not years:
+        return None
+    lo, hi = min(years), max(years)
+    return str(lo) if lo == hi else f"{lo}–{hi}"
 
 
 # The swissALTI3D data only covers the city rectangle. For the horizon (hills,
@@ -1139,17 +1155,56 @@ def build_buildings(city, data, dem, records=None):
                 continue
             recs.append({"id": el["id"], "tags": t, "poly": p, "part": is_part})
     if records is not None:
-        # Keep an OSM building only if less than 20% of it is covered by swissBUILDINGS3D.
-        # Buildings that were under construction when surveyed ("site") don't count:
-        # there, the finished building in OSM is more up to date.
+        # The buildings come from three sources, best first:
+        #   1. swissBUILDINGS3D: real 3D shapes, but only as recent as its aerial survey;
+        #   2. the cadastral survey (cadastre.py): official outlines, kept up to date
+        #      by the communes, so it has the newest buildings (no heights, though);
+        #   3. OpenStreetMap: for places the first two don't cover (abroad, Vaud).
+        # A building of a lower source is used only where the better sources have
+        # (almost) nothing: less than 20% of its area covered.
+        # swissBUILDINGS3D buildings that were under construction when surveyed
+        # ("site") don't count: there, the finished building is more up to date.
         solid = [r for r in records if not r.get("site")]
-        tree = shapely.STRtree([r["poly"] for r in solid])
-        kept = []
-        for r in recs:
-            covered = sum(r["poly"].intersection(solid[k]["poly"]).area for k in tree.query(r["poly"]))
-            if covered < 0.2 * r["poly"].area:
-                kept.append(r)
-        # ... and a construction site that OSM covers (30% or more) gives way to OSM
+
+        def uncovered(cands, by):
+            if not by:
+                return list(cands)
+            tree = shapely.STRtree([r["poly"] for r in by])
+            out = []
+            for r in cands:
+                covered = sum(r["poly"].intersection(by[k]["poly"]).area for k in tree.query(r["poly"]))
+                if covered < 0.2 * r["poly"].area:
+                    out.append(r)
+            return out
+
+        try:
+            cad_date, cad = cadastre.buildings(city, CACHE, log)
+        except (requests.RequestException, ValueError) as e:  # no internet, service down...
+            log(f"  WARNING: cadastral survey not available ({e}); using OSM only")
+            cad_date, cad = None, []
+        city.sources["cadastre"] = cad_date if cad else None
+        # ids far above OSM's, so the random choices (colours...) don't collide
+        cad_recs = [{"id": 10 ** 12 + i, "tags": {"building": "yes"}, "poly": c["poly"],
+                     "part": False, "egid": c["egid"]} for i, c in enumerate(cad)]
+        new_cad = uncovered(cad_recs, solid)
+        # Where OSM has the same building, borrow what it knows (height, roof
+        # shape, colours, type, name): the outlines must overlap by half or more.
+        if new_cad and recs:
+            otree = shapely.STRtree([r["poly"] for r in recs])
+            for r in new_cad:
+                for k in otree.query(r["poly"]):
+                    o = recs[k]
+                    common = r["poly"].intersection(o["poly"]).area
+                    if common >= 0.5 * r["poly"].area and common >= 0.5 * o["poly"].area:
+                        r["tags"] = {key: v for key, v in o["tags"].items()
+                                     if key in ("building", "height", "min_height", "building:levels",
+                                                "roof:shape", "roof:height", "roof:colour",
+                                                "building:colour", "name")}
+                        r["tags"].setdefault("building", "yes")
+                        break
+        kept_osm = uncovered(recs, solid + new_cad)
+        kept = new_cad + kept_osm
+        # ... and a construction site that the newer buildings cover (30% or more) gives way to them
         sites = [r for r in records if r.get("site")]
         dropped = 0
         if kept and sites:
@@ -1159,11 +1214,13 @@ def build_buildings(city, data, dem, records=None):
                 if over >= 0.3 * r["poly"].area:
                     r["drop"] = True
                     dropped += 1
-        log(f"  OSM buildings kept where swissBUILDINGS3D has none: {len(kept)}"
-            f" ({dropped} construction sites replaced by the finished OSM building)")
-        # Real floor counts for these OSM-only buildings, from the federal
-        # building register (cantons listed under "gwr" in tools/cities.json).
-        floors = gwr.floors_for([r["poly"] for r in kept], city, city.cfg.get("gwr", []), CACHE / "gwr", log)
+        log(f"  added where swissBUILDINGS3D has none: {len(new_cad)} from the cadastral survey,"
+            f" {len(kept_osm)} from OSM ({dropped} construction sites replaced by the finished building)")
+        # Real floor counts for these buildings, from the federal building register
+        # (cantons listed under "gwr" in tools/cities.json): by EGID number for
+        # cadastral buildings, by position for OSM ones.
+        floors = gwr.floors_for([r["poly"] for r in kept], city, city.cfg.get("gwr", []), CACHE / "gwr", log,
+                                egids=[r.get("egid") for r in kept])
         for r, f in zip(kept, floors):
             r["gwr_levels"] = f
         log(f"  floor counts from the building register: {sum(f is not None for f in floors)} of {len(kept)}")
@@ -1959,6 +2016,20 @@ def water_flow(city, env, vmask, level, lake_level):
 # so the console output follows this function from top to bottom.
 # Units everywhere: metres. Heights are relative to base_alt (lowest point
 # of the city minus 2 m), so they start near 0.
+
+# Date of the OpenStreetMap data: the Swiss .pbf file (see extract_osm.py)
+# records when Geofabrik made it ("replication timestamp").
+def pbf_date():
+    path = CACHE / "pbf" / "switzerland-latest.osm.pbf"
+    try:
+        import osmium
+        r = osmium.io.Reader(str(path), osmium.osm.osm_entity_bits.NOTHING)
+        stamp = r.header().get("osmosis_replication_timestamp")
+        r.close()
+        return stamp[:10] if stamp else None
+    except Exception:  # file missing or unreadable: the date is just unknown
+        return None
+
 # ===========================================================================
 def build(cfg):
     city = City(cfg)
@@ -2014,8 +2085,10 @@ out center tags;"""
     if all(p.exists() for p in local):
         log("  using local extract (tools/extract_osm.py)")
         osm_b, osm_e, osm_l = (json.loads(p.read_text(encoding="utf-8")) for p in local)
+        city.sources["osm"] = pbf_date()
     else:
         osm_b = overpass_tiled(q_build, f"{city.id}_buildings", city)
+        city.sources["osm"] = time.strftime("%Y-%m-%d")  # (or the date of the cached answer)
         osm_e = overpass_tiled(q_env, f"{city.id}_env", city)
         osm_l = overpass(q_lab, f"{city.id}_labels")
     log(f"  elements: buildings {len(osm_b['elements'])}, env {len(osm_e['elements'])}, labels {len(osm_l['elements'])}")
@@ -2151,6 +2224,13 @@ out center tags;"""
     #  - its real triangles, written per chunk, shown NEAR the camera.
     sb_paths = sb3d.tile_paths(city, CACHE)
     sb_blds = sb3d.read_buildings(sb_paths, city, base_alt)
+    # Survey years of the swisstopo buildings, e.g. "2016–2023 (mostly 2023)"
+    yrs = [b["year"] for b in sb_blds.values() if b.get("year")]
+    if yrs:
+        main_year = max(set(yrs), key=yrs.count)
+        share = yrs.count(main_year) / len(yrs)
+        city.sources["buildings3d"] = year_range(yrs) + (f" (mostly {main_year})" if share < 1 else "")
+        city.sources["buildings3dMain"] = round(share * 100)
     records = sb3d.make_records(sb_blds, osm_b, city, el_polygons, parse_num)
     blds, footprints = build_buildings(city, osm_b, terrain, records)
     for bl in blds:
@@ -2279,6 +2359,8 @@ out center tags;"""
         "counts": {"buildings": len(blds), "trees": int(len(trees)), "labels": len(labels),
                    "waterVerts": int(len(wverts))},
         "attribution": "© OpenStreetMap contributors (ODbL) · © swisstopo · Terrain: Mapzen/AWS Terrain Tiles",
+        # how recent each data source is (shown on the city card in the start menu)
+        "sources": {**city.sources, "register": gwr.zip_date(cfg.get("gwr", []), CACHE / "gwr")},
     }
     (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     total = sum(f.stat().st_size for f in out.iterdir()) / 1e6
@@ -2323,8 +2405,12 @@ def main():
     for cfg in sel:
         build(cfg)
     # web/data/cities.json tells the start menu which cities are built.
-    index = [{"id": c["id"], "name": c["name"], "subtitle": c.get("subtitle", "")} for c in cities
-             if (OUT_ROOT / c["id"] / "meta.json").exists()]
+    index = []
+    for c in cities:
+        mp = OUT_ROOT / c["id"] / "meta.json"
+        if mp.exists():
+            sources = json.loads(mp.read_text(encoding="utf-8")).get("sources", {})
+            index.append({"id": c["id"], "name": c["name"], "subtitle": c.get("subtitle", ""), "sources": sources})
     (OUT_ROOT / "cities.json").write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
 
 

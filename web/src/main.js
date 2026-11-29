@@ -505,19 +505,40 @@ addEventListener('keydown', (e) => {
   }
 });
 
+// How recent the data of a city is, for its card in the start menu (see
+// "sources" in meta.json, written by build_city.py). Example:
+//   3D buildings: 2016–2023 (mostly 2023)
+//   newer buildings: cadastre 29.11.2026, OSM 24.11.2026 · terrain 2021
+function dataYears(s) {
+  // "2026-11-29" -> "29.11.2026" (the Swiss way of writing dates)
+  const day = (d) => d.split('-').reverse().join('.');
+  const lines = [];
+  if (s.buildings3d) lines.push(`3D buildings: ${s.buildings3d}`);
+  const newer = [];
+  if (s.cadastre) newer.push(`cadastre ${day(s.cadastre)}`);
+  if (s.osm) newer.push(`OSM ${day(s.osm)}`);
+  let second = newer.length ? `newer buildings: ${newer.join(', ')}` : '';
+  if (s.terrain) second += `${second ? ' · ' : ''}terrain ${s.terrain}`;
+  if (second) lines.push(second);
+  return lines.join('<br>');
+}
+
 // The start screen: one card per city; cities whose data is missing are greyed out.
 async function showMenu(errorText) {
   $('hud').style.display = 'none';
   $('menu').classList.remove('hidden');
-  let built = [];
-  try { built = (await loadJSON('data/cities.json')).map((c) => c.id); } catch { /* none built yet */ }
+  let index = [];
+  try { index = await loadJSON('data/cities.json'); } catch { /* none built yet */ }
+  const built = index.map((c) => c.id);
   const cards = $('cards');
   cards.innerHTML = '';
   for (const c of CITIES) {
     const b = document.createElement('button');
     const ok = built.includes(c.id);
     b.className = 'card' + (ok ? '' : ' missing');
-    b.innerHTML = `<b class="cond">${c.name}</b><small>${ok ? c.subtitle : 'not built yet'}</small>`;
+    const src = ok ? index.find((x) => x.id === c.id).sources : null;
+    b.innerHTML = `<b class="cond">${c.name}</b><small>${ok ? c.subtitle : 'not built yet'}</small>`
+      + (src ? `<small class="years">${dataYears(src)}</small>` : '');
     if (ok) b.addEventListener('click', () => loadCity(c.id).catch(fail));
     cards.appendChild(b);
   }

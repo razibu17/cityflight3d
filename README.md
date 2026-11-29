@@ -164,6 +164,7 @@ cityflight/
 │   ├── sb3d.py               swissBUILDINGS3D: download, read, far boxes + near meshes
 │   ├── wkb3d.py              reads the 3D geometries of the FileGDB files
 │   ├── gwr.py                floor counts from the federal building register
+│   ├── cadastre.py           up-to-date building outlines from the cadastral survey
 │   ├── cities.json           the cities: name, area (GPS box), start camera
 │   ├── extract_osm.py        cuts the cities out of the Swiss OSM file
 │   ├── build_city.py         THE PIPELINE: terrain, buildings, roofs, water, trees,
@@ -232,6 +233,7 @@ cityflight/
 - **Bridges:** OSM bridge outlines (`man_made=bridge`) become one deck over the whole outline. The deck height is fitted to the banks, with parapets and piers. Bridge ways without an outline get a deck along the line.
 - **Horizon:** a 80×80 km low-res terrain from AWS Terrain Tiles. In the browser, height-dependent haze (`web/src/fx/haze.js`) fades distant blocks into the horizon colour.
 - **Roads:** painted into the ground image for the distance. Every road centre line is also exported (`roads.bin.gz`) together with a road-free ground image (`ground_base.jpg`). Near the camera, the browser draws the roads crisply, with kerbs, dashed centre lines and rails, into two textures that follow you (about 0.3 m per pixel within 600 m and 1.2 m within 2.4 km).
+- **How recent is it?** swissBUILDINGS3D is published every year, but each building is only as recent as the aerial images it was measured from (in St-Aubin: 2023 for most, 2016 for a quarter). Buildings built since then come from the **cadastral survey** (`tools/cadastre.py`, geodienste.ch), which the communes keep up to date. It is free for most cantons, but not for Vaud: for Lausanne the newest buildings come from OSM only. The city cards in the start menu show the date of every source.
 - **Floor counts:** buildings that only exist in OSM (newer than the swisstopo survey) take their number of floors from the federal building register (GWR, `tools/gwr.py`). It is downloaded once per canton from the Federal Statistical Office (cantons listed under `"gwr"` in `tools/cities.json`). A measured OSM `height` still wins.
 - **Output:** compact files in `web/data/<city>/`. Every file is gzip-compressed and unpacked by the browser (`DecompressionStream`). Height grids are stored as differences between neighbouring cells, the surface grid as "surface minus terrain", trees as 6 bytes each, and the near-view building meshes with shared corners, 1 cm integer positions and "byte planes" (`pack_chunk()` in `tools/sb3d.py`). Together this halves the download.
 

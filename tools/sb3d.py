@@ -134,6 +134,14 @@ def read_layer(path, layer, bbox=None):
     return F, polys
 
 
+def _year(v):
+    """A year field (number, text or empty) -> int (0 if unknown)."""
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return 0
+
+
 def read_buildings(paths, city, base_alt):
     """All buildings of the city: {id: {kind, roof_max, roof_min, roofs, walls, floors}}.
     Every polygon is a list of rings; each ring an (n, 3) array in LOCAL coordinates
@@ -162,6 +170,8 @@ def read_buildings(paths, city, base_alt):
             floors = [[ring - off for ring in poly] for poly in polys[i]]
             pts = np.vstack([r for poly in floors for r in poly])
             blds[uid] = {"kind": F["OBJEKTART"][i], "roofs": [], "walls": [], "floors": floors,
+                         # year of the aerial images it was measured from (HERKUNFT_JAHR)
+                         "year": _year(F["HERKUNFT_JAHR"][i]),
                          # the kinds of its roof pieces: all "Im Bau" = construction site (see SITE_KINDS)
                          "roof_kinds": set(),
                          # the floor's bounding box, grown by 10 m: see the check below
@@ -185,14 +195,15 @@ def read_buildings(paths, city, base_alt):
                         _add(blds[uid], key, near)
                         if key == "roofs":
                             blds[uid]["roof_kinds"].add(F["OBJEKTART"][i])
+                            blds[uid]["year"] = max(blds[uid]["year"], _year(F["HERKUNFT_JAHR"][i]))
                     for piece in far:  # placed by position, like the loose pieces below
-                        loose.append((key, uid, F["OBJEKTART"][i], [piece]))
+                        loose.append((key, uid, F["OBJEKTART"][i], [piece], _year(F["HERKUNFT_JAHR"][i])))
                 else:
                     # One entry can bundle pieces of buildings spread over a large
                     # area: keep every piece separate, so each one joins the
                     # building it really sits on (not the one at the bundle's centre).
                     for piece in pieces:
-                        loose.append((key, uid, F["OBJEKTART"][i], [piece]))
+                        loose.append((key, uid, F["OBJEKTART"][i], [piece], _year(F["HERKUNFT_JAHR"][i])))
     # 3. spatial join of the loose pieces: which footprint contains the piece's centre?
     ids = [uid for uid, b in blds.items() if b["floors"]]
     shapes = []
@@ -202,7 +213,7 @@ def read_buildings(paths, city, base_alt):
         shapes.append(shapely.union_all(parts).buffer(0.5) if parts else Polygon())
     tree = shapely.STRtree(shapes) if shapes else None
     joined = alone = 0
-    for key, uid, kind, pieces in loose:
+    for key, uid, kind, pieces, year in loose:
         c = np.vstack([poly[0] for poly in pieces]).mean(axis=0)
         hits = tree.query(shapely.Point(c[0], c[1]), predicate="within") if tree is not None else []
         if len(hits):
@@ -214,11 +225,12 @@ def read_buildings(paths, city, base_alt):
             # that lie in the same 50 m cell. (Grouping by entry alone would merge
             # pieces lying kilometres apart into one huge, very tall "building".)
             target = f"loose:{uid}:{int(c[0] // 50)}_{int(c[1] // 50)}"
-            blds.setdefault(target, {"kind": kind, "roofs": [], "walls": [], "floors": [], "roof_kinds": set()})
+            blds.setdefault(target, {"kind": kind, "roofs": [], "walls": [], "floors": [], "roof_kinds": set(), "year": 0})
             alone += 1
         _add(blds[target], key, pieces)
         if key == "roofs":
             blds[target]["roof_kinds"].add(kind)
+            blds[target]["year"] = max(blds[target]["year"], year)
     log(f"  swissBUILDINGS3D pieces: {len(loose)} without matching floor ({joined} joined by position, {alone} on their own)")
     # keep only buildings inside the city rectangle (by footprint centre)
     out = {}

@@ -3,17 +3,20 @@
 The GWR ("Gebäude- und Wohnungsregister", in French RegBL) is the official
 list of every building in Switzerland, kept up to date by the communes. For
 each building it gives, among others:
+  EGID          the building's number (also used by the cadastral survey)
   GKODE, GKODN  its position (Swiss LV95 metres, east/north)
   GSTAT         its status (1004 = existing, 1003 = under construction, ...)
   GASTW         the number of floors above ground
+  GBAUJ         the year it was built
 The Federal Statistical Office publishes it as one free zip file per canton
 (https://public.madd.bfs.admin.ch/<canton>.zip, updated every day).
 
-We use it for buildings that only exist in OpenStreetMap (newer than the
-swisstopo 3D survey): OSM often has no height, or only a guessed number of
-floors, while the GWR knows the real one.
+We use it for buildings that are not in the swisstopo 3D survey (newer than
+it): OSM often has no height, or only a guessed number of floors, while the
+GWR knows the real one.
 """
 import csv
+import datetime
 import io
 import zipfile
 
@@ -44,8 +47,9 @@ def download(canton, cache_dir, log=print):
 
 
 def read_canton(canton, cache_dir, log=print):
-    """Array of [east, north, floors] rows for one canton (cached as .npy)."""
-    npy = cache_dir / f"{canton}_floors.npy"
+    """Array of [egid, east, north, floors, year] rows for one canton (cached as .npy).
+    Missing floors or year are 0."""
+    npy = cache_dir / f"{canton}_v2.npy"
     zpath = download(canton, cache_dir, log)
     # the small .npy is reused as long as it is newer than the zip
     if npy.exists() and npy.stat().st_mtime >= zpath.stat().st_mtime:
@@ -55,38 +59,53 @@ def read_canton(canton, cache_dir, log=print):
         with z.open("gebaeude_batiment_edificio.csv") as raw:
             # the file is tab-separated text; DictReader gives one dict per line
             for row in csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8"), delimiter="\t"):
-                if row["GSTAT"] not in KEEP_STATUS or not row["GASTW"] or not row["GKODE"]:
+                if row["GSTAT"] not in KEEP_STATUS or not row["GKODE"]:
                     continue
                 try:
-                    rows.append((float(row["GKODE"]), float(row["GKODN"]), float(row["GASTW"])))
+                    rows.append((float(row["EGID"]), float(row["GKODE"]), float(row["GKODN"]),
+                                 float(row["GASTW"] or 0), float(row["GBAUJ"] or 0)))
                 except ValueError:
                     continue  # a badly formatted line: skip it
-    arr = np.array(rows, dtype=np.float64).reshape(-1, 3)
+    arr = np.array(rows, dtype=np.float64).reshape(-1, 5)
     np.save(npy, arr)
     return arr
 
 
-def floors_for(polys, city, cantons, cache_dir, log=print):
-    """For each polygon (local metres), the GWR floor count inside it, or None.
+def zip_date(cantons, cache_dir):
+    """Date (YYYY-MM-DD) of the oldest downloaded register file: how recent our copy is."""
+    paths = [cache_dir / f"{c}.zip" for c in cantons if (cache_dir / f"{c}.zip").exists()]
+    if not paths:
+        return None
+    return datetime.date.fromtimestamp(min(p.stat().st_mtime for p in paths)).isoformat()
 
-    A building can hold several GWR entries (e.g. a block of row houses): we
-    take the highest number of floors among the points inside the outline.
+
+def floors_for(polys, city, cantons, cache_dir, log=print, egids=None):
+    """For each polygon (local metres), the GWR floor count, or None.
+
+    egids: optional list (same length as polys) of the buildings' EGID numbers,
+    as given by the cadastral survey: then the floors come straight from that
+    entry. Otherwise (or if that entry has no floor count) we look at the GWR
+    points inside the outline and take the highest number of floors (a block of
+    row houses has one entry per house).
     """
     if not polys or not cantons:
         return [None] * len(polys)
     pts = np.vstack([read_canton(c, cache_dir, log) for c in cantons])
-    # LV95 -> our local coordinates (the same shift as City.proj)
-    x, y = pts[:, 0] - city.E0, pts[:, 1] - city.N0
-    inside = (x > city.xmin) & (x < city.xmax) & (y > city.ymin) & (y < city.ymax)
-    x, y, floors = x[inside], y[inside], pts[inside, 2]
     result = [None] * len(polys)
+    if egids is not None:
+        by_id = {int(e): f for e, f in zip(pts[:, 0], pts[:, 3]) if f >= 1}
+        result = [by_id.get(e) if e else None for e in egids]
+    # LV95 -> our local coordinates (the same shift as City.proj)
+    x, y = pts[:, 1] - city.E0, pts[:, 2] - city.N0
+    inside = (x > city.xmin) & (x < city.xmax) & (y > city.ymin) & (y < city.ymax) & (pts[:, 3] >= 1)
+    x, y, floors = x[inside], y[inside], pts[inside, 3]
     if len(x) == 0:
         return result
     # spatial index of the outlines; query all points at once
     tree = shapely.STRtree(polys)
     ip, ib = tree.query(shapely.points(x, y), predicate="within")
+    found = [None] * len(polys)
     for p, b in zip(ip, ib):
-        f = floors[p]
-        if f >= 1 and (result[b] is None or f > result[b]):
-            result[b] = float(f)
-    return result
+        if found[b] is None or floors[p] > found[b]:
+            found[b] = float(floors[p])
+    return [r if r is not None else f for r, f in zip(result, found)]
