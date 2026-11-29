@@ -54,6 +54,10 @@
   .card.missing { opacity: .4; cursor: default; }
   #menu .hint { margin-top: 30px; color: var(--mut); font-size: 13px; max-width: 560px; text-align: center; }
   #menu .err { color: #ffb4a0; }
+  /* link to the source code on GitHub, at the bottom of the start menu */
+  #menu .source { position: absolute; bottom: 18px; font-size: 13px; color: var(--mut); }
+  #menu .source a, #attrib a { color: inherit; }
+  #menu .source a:hover, #attrib a:hover { color: var(--txt); }
 
   /* --- loading --- */
   #loading { position: fixed; left: 50%; bottom: 14%; transform: translateX(-50%); width: 340px; z-index: 21; display: none; text-align: center; }
@@ -106,6 +110,7 @@
   <p class="sub">Fly freely over Swiss cities built from OpenStreetMap and swisstopo data</p>
   <div id="cards"></div>
   <p class="hint" id="menuHint">Choose a city to start.</p>
+  <p class="source">Open source: <a href="https://github.com/razibu17/cityflight3d" target="_blank" rel="noopener">github.com/razibu17/cityflight3d</a></p>
 </div>
 <div id="loading"><div class="cond" id="loadText" style="font-size:20px">Loading…</div><div class="bar"><i id="loadBar"></i></div></div>
 

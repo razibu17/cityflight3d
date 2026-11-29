@@ -355,7 +355,13 @@ async function loadCity(id) {
   world.labelList = d.labels;
 
   $('cityName').textContent = meta.name;
-  $('attrib').textContent = meta.attribution;
+  // credit line (data sources) + a link to the source code on GitHub
+  $('attrib').textContent = meta.attribution + ' · ';
+  const src = document.createElement('a');
+  src.href = 'https://github.com/razibu17/cityflight3d';
+  src.target = '_blank'; src.rel = 'noopener'; // open in a new tab, without access back to this page
+  src.textContent = 'Source code on GitHub';
+  $('attrib').appendChild(src);
   resetView();
   setProgress(1, 'Ready');
   await nextFrame();
