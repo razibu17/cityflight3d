@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-// Procedural textures: the facade "atlas" (5 facade styles), night windows, ground detail noise.
+// Procedural textures: the facade "atlas" (6 facade styles), night windows, ground detail noise.
 
 // A tiny "linear congruential" random generator: seed -> next seed with one
 // multiplication and addition. Same seed = same sequence = same textures every time.
@@ -9,11 +9,12 @@ function rng(seed) {
 }
 
 // Shared with buildings.js so wall texture coordinates match the drawing below.
-// Each style covers 4 bays (window columns) of 3 m x 4 floors; the 5 styles are
+// Each style covers 4 bays (window columns) of 3 m x 4 floors; the 6 styles are
 // stacked vertically in one image (an "atlas"), style 0 at the top.
 //   0 old town (shutters)   1 classic (stone frames)   2 modern (window bands)
 //   3 office (glass)        4 industrial (metal panels)
-export const FACADE = { bayW: 3.0, bays: 4, floors: 4, styles: 5 };
+//   5 plain (no windows: silos, tanks)
+export const FACADE = { bayW: 3.0, bays: 4, floors: 4, styles: 6 };
 
 // Draw the facade atlas with the HTML canvas 2D API (like drawing in Paint with
 // code), then upload it as a texture. Two canvases of the same layout:
@@ -198,6 +199,20 @@ export function makeFacadeTextures(renderer, floorH) {
         for (let k = 0; k < wh; k += 6) rect('rgba(0,0,0,0.15)', x, y + k, ww, 2); // door ribs
       } else { glass(x, y, ww, wh); lit(x, y, ww, wh, 0.3); }
     }
+  }
+
+  // ---- style 5: plain, no windows (silos, tanks): weathered concrete ----------------------
+  {
+    const oy = 5 * BH;
+    speckle(oy, '#cfcdc6', 14);
+    // faint vertical seams between the formwork panels / metal sheets
+    for (let x = 0; x < W; x += W / 8) rect('rgba(0,0,0,0.06)', x, oy, 2, BH);
+    // darker streaks running down from the top (rain)
+    for (let k = 0; k < 40; k++) {
+      const x = r() * W, h = (0.2 + r() * 0.6) * BH;
+      rect(`rgba(60,60,55,${0.03 + r() * 0.05})`, x, oy, 1 + r() * 3, h);
+    }
+    // (the emissive texture stays black here: no lit windows at night)
   }
 
   // canvas -> three.js texture that repeats (RepeatWrapping) along long walls

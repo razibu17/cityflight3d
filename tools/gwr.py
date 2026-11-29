@@ -8,6 +8,8 @@ each building it gives, among others:
   GSTAT         its status (1004 = existing, 1003 = under construction, ...)
   GASTW         the number of floors above ground
   GBAUJ         the year it was built
+  GKLAS         its class: 1110 house, 1122 block of flats, 1251 industrial
+                building, 1276 livestock building, 1278 other farm building...
 The Federal Statistical Office publishes it as one free zip file per canton
 (https://public.madd.bfs.admin.ch/<canton>.zip, updated every day).
 
@@ -47,9 +49,9 @@ def download(canton, cache_dir, log=print):
 
 
 def read_canton(canton, cache_dir, log=print):
-    """Array of [egid, east, north, floors, year] rows for one canton (cached as .npy).
-    Missing floors or year are 0."""
-    npy = cache_dir / f"{canton}_v2.npy"
+    """Array of [egid, east, north, floors, year, class] rows for one canton (cached
+    as .npy). Missing values are 0."""
+    npy = cache_dir / f"{canton}_v3.npy"
     zpath = download(canton, cache_dir, log)
     # the small .npy is reused as long as it is newer than the zip
     if npy.exists() and npy.stat().st_mtime >= zpath.stat().st_mtime:
@@ -63,10 +65,11 @@ def read_canton(canton, cache_dir, log=print):
                     continue
                 try:
                     rows.append((float(row["EGID"]), float(row["GKODE"]), float(row["GKODN"]),
-                                 float(row["GASTW"] or 0), float(row["GBAUJ"] or 0)))
+                                 float(row["GASTW"] or 0), float(row["GBAUJ"] or 0),
+                                 float(row["GKLAS"] or 0)))
                 except ValueError:
                     continue  # a badly formatted line: skip it
-    arr = np.array(rows, dtype=np.float64).reshape(-1, 5)
+    arr = np.array(rows, dtype=np.float64).reshape(-1, 6)
     np.save(npy, arr)
     return arr
 
@@ -109,3 +112,32 @@ def floors_for(polys, city, cantons, cache_dir, log=print, egids=None):
         if found[b] is None or floors[p] > found[b]:
             found[b] = float(floors[p])
     return [r if r is not None else f for r, f in zip(result, found)]
+
+
+# Building classes (GKLAS) of halls: farm buildings, industrial halls,
+# warehouses, garages and sports halls. They are often tall (a barn's ridge is
+# 12-15 m high) but have no floors inside: they get the "industrial" facade
+# instead of rows of windows (see build_buildings).
+HALL_CLASSES = {1241, 1242, 1251, 1252, 1265, 1271, 1272, 1273, 1274, 1275, 1276, 1277, 1278}
+
+
+def classes_for(polys, city, cantons, cache_dir, log=print):
+    """For each polygon (local metres), the GWR building class (GKLAS) of the
+    register entries inside it (see below for several entries), or None."""
+    if not polys or not cantons:
+        return [None] * len(polys)
+    pts = np.vstack([read_canton(c, cache_dir, log) for c in cantons])
+    x, y = pts[:, 1] - city.E0, pts[:, 2] - city.N0
+    inside = (x > city.xmin) & (x < city.xmax) & (y > city.ymin) & (y < city.ymax) & (pts[:, 5] > 0)
+    x, y, kl = x[inside], y[inside], pts[inside, 5]
+    result = [None] * len(polys)
+    if len(x) == 0:
+        return result
+    ip, ib = shapely.STRtree(polys).query(shapely.points(x, y), predicate="within")
+    for p, b in zip(ip, ib):
+        # A building with several entries (e.g. a farmhouse = house + barn) counts
+        # as a hall only if ALL its entries are halls.
+        k = int(kl[p])
+        if result[b] is None or (result[b] in HALL_CLASSES and k not in HALL_CLASSES):
+            result[b] = k
+    return result

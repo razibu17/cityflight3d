@@ -1108,7 +1108,12 @@ OFFICE_TYPES = {"office", "commercial", "retail", "hospital", "university", "col
                 "train_station", "public", "government", "civic", "supermarket"}
 
 
-def facade_style(btype, shape, levels, rng):
+def facade_style(btype, shape, levels, rng, poly=None):
+    # Round buildings (silos, slurry tanks, water towers) are not in the building
+    # register, but their shape gives them away: a plain facade without windows.
+    # "Roundness" = 4 pi area / perimeter^2: 1.0 for a perfect circle, 0.79 for a square.
+    if poly is not None and len(poly.exterior.coords) >= 13 and             4 * math.pi * poly.area / poly.length ** 2 > 0.85 and poly.area < 700:
+        return 5
     if btype in INDUSTRIAL_TYPES:
         return 4
     if shape == "flat" and levels >= 4:
@@ -1245,6 +1250,14 @@ def build_buildings(city, data, dem, records=None, water=None):
             blds[b]["has_parts"] = True
             parts[a]["parent"] = blds[b]
     items = [r for r in blds if not r.get("has_parts")] + parts
+    # The register's building class tells halls (barns, industrial halls, sports
+    # halls...) from buildings with floors: see gwr.HALL_CLASSES.
+    if records is not None:
+        kl = gwr.classes_for([r["poly"] for r in items], city, city.cfg.get("gwr", []), CACHE / "gwr", log)
+        for r, k in zip(items, kl):
+            r["gwr_class"] = k
+        log(f"  halls (barns, industrial and sports halls) from the building register: "
+            f"{sum(k in gwr.HALL_CLASSES for k in kl if k)}")
     log(f"  buildings: {len(blds)} outlines, {len(parts)} parts -> {len(items)} meshes")
 
     # Ground height under a building: lowest and average terrain height along its outline (computed once, then stored).
@@ -1273,6 +1286,9 @@ def build_buildings(city, data, dem, records=None, water=None):
         btype = (t.get("building") if not r["part"] else t.get("building:part")) or "yes"
         if btype == "yes" and r["part"] and r.get("parent"):
             btype = r["parent"]["tags"].get("building", "yes")
+        # a hall in the building register: industrial facade, no rows of windows
+        if r.get("gwr_class") in gwr.HALL_CLASSES and btype in ("yes", "building"):
+            btype = "farm_auxiliary" if r["gwr_class"] >= 1271 else "industrial"
         # Read whatever OSM knows: total height, number of floors, height of the bottom (for overhangs).
         H = parse_num(t.get("height"))
         L = parse_num(t.get("building:levels"))
@@ -1356,7 +1372,7 @@ def build_buildings(city, data, dem, records=None, water=None):
             "b": base, "t": top + wall_extra, "wc": wc,  # walls go up to the top of the parapet
             "rv": np.column_stack([rv[:, 0], top + rv[:, 2], -rv[:, 1]]),  # client z = -north
             "rt": rt, "rc": rc, "top": top + rh,
-            "style": facade_style(btype, shape, levels, rng2),
+            "style": facade_style(btype, shape, levels, rng2, r["poly"]),  # original outline: the simplified one loses the roundness of small silos
             "det": [dv, dc],  # detail triangles: 9 coordinates each, one colour each
             "uid": r.get("uid"),  # swissBUILDINGS3D building id (None for OSM buildings)
         })
