@@ -79,6 +79,8 @@ If you skip step 2, `build_city.py` falls back to querying the public Overpass s
 
 ---
 
+**Freeing disk space.** The downloads in `tools\cache` take about 35 GB once all six cities are built. Once the cities are built, `clean.bat` deletes them; the app still runs and can still be uploaded. Building a city again downloads what it needs.
+
 ## Publishing on a web server (nginx or Apache)
 
 Once the city data is built, the app is a **static website**: the browser does all the work, and the server only sends files. So the server needs a web server (**nginx** or **Apache**) and nothing else: no Python, no database, no Node.js. The data is prepared on your own computer, then uploaded.
@@ -163,6 +165,7 @@ cityflight/
 ├── setup.bat                 one-time setup: environment, downloads, build all cities
 ├── run.bat                   start the web server (on your computer)
 ├── deploy.bat                upload the app to your own web server (see "Publishing")
+├── clean.bat                 free disk space: delete the download cache (about 35 GB)
 ├── tools/                    PYTHON: runs once per city, on your computer
 │   ├── sb3d.py               swissBUILDINGS3D: download, read, far boxes + near meshes
 │   ├── wkb3d.py              reads the 3D geometries of the FileGDB files
