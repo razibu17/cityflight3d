@@ -1,0 +1,18 @@
+# CityFlight 3D - settings for Apache web servers (ignored by nginx and by serve.py).
+# deploy.bat uploads this file next to index.html.
+
+# The city data files (*.gz) are gzip-compressed, and the page unpacks them
+# itself (DecompressionStream in src/data.js). Many Apache setups label .gz
+# files "Content-Encoding: gzip": the browser would then unpack them first, and
+# our second unpacking fails. So: send them exactly as they are.
+<FilesMatch "\.gz$">
+  RemoveEncoding .gz
+  RemoveType .gz
+  ForceType application/octet-stream
+  <IfModule mod_headers.c>
+    Header unset Content-Encoding
+  </IfModule>
+</FilesMatch>
+
+# JavaScript modules are only run with a JavaScript type
+AddType text/javascript .js .mjs

@@ -1,6 +1,6 @@
 @echo off
 REM ===========================================================================
-REM  CityFlight 3D - upload the app to your own web server (nginx, Apache, ...)
+REM  CityFlight 3D - upload the app to your own web server (nginx or Apache)
 REM
 REM  The app is a static website: the server only has to send files. This
 REM  script copies the needed part of the "web" folder with scp (the secure
@@ -70,19 +70,29 @@ goto :city
 :all
 echo Uploading the code and all cities (this can take a while^) ...
 REM -r = copy folders with everything inside, -C = compress on the way
-scp -r -C web\index.html web\src web\vendor web\assets web\data %SERVER%:%REMOTE_DIR%/ || goto :failed
-goto :done
+scp -r -C web\index.html web\.htaccess web\src web\vendor web\assets web\data %SERVER%:%REMOTE_DIR%/ || goto :failed
+goto :permissions
 
 :code
 echo Uploading the code ...
-scp -r -C web\index.html web\src web\vendor web\assets %SERVER%:%REMOTE_DIR%/ || goto :failed
-goto :done
+scp -r -C web\index.html web\.htaccess web\src web\vendor web\assets %SERVER%:%REMOTE_DIR%/ || goto :failed
+goto :permissions
 
 :city
 echo Uploading %WHAT% ...
 REM Remove the old copy first: a rebuild may have fewer detail files than before.
 ssh %SERVER% "rm -rf %REMOTE_DIR%/data/%WHAT%" || goto :failed
 scp -r web\data\%WHAT% web\data\cities.json %SERVER%:%REMOTE_DIR%/data/ || goto :failed
+goto :permissions
+
+:permissions
+REM The web server runs as another user than you (e.g. www-data) and must be
+REM allowed to read the files and open the folders. scp may create folders that
+REM only you can open: then Apache answers "403 Forbidden ... unable to read
+REM htaccess file". chmod -R a+rX = everyone may read (r) every file and open (X)
+REM every folder, without making the files executable.
+echo Setting read permissions for the web server ...
+ssh %SERVER% "chmod -R a+rX %REMOTE_DIR%" || goto :failed
 goto :done
 
 :done

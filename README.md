@@ -79,9 +79,9 @@ If you skip step 2, `build_city.py` falls back to querying the public Overpass s
 
 ---
 
-## Publishing on a web server (nginx)
+## Publishing on a web server (nginx or Apache)
 
-Once the city data is built, the app is a **static website**: the browser does all the work, and the server only sends files. So the server needs **nginx** and nothing else: no Python, no database, no Node.js. The data is prepared on your own computer, then uploaded.
+Once the city data is built, the app is a **static website**: the browser does all the work, and the server only sends files. So the server needs a web server (**nginx** or **Apache**) and nothing else: no Python, no database, no Node.js. The data is prepared on your own computer, then uploaded.
 
 **1. On the server** (Debian/Ubuntu):
 
@@ -137,7 +137,7 @@ deploy.bat code         only the code, after changing web\src (about 15 MB)
 deploy.bat lausanne     only one city, after rebuilding it
 ```
 
-`deploy.bat` uses `ssh` and `scp`, which are built into Windows 10/11. It uploads only `web\index.html`, `web\src`, `web\vendor`, `web\assets` and `web\data`. It never uploads `tools`, the venv, the download cache (tens of GB) or `serve.py`. All paths in the app are relative, so it also works in a subfolder (`https://example.ch/cityflight3d/`).
+`deploy.bat` uses `ssh` and `scp`, which are built into Windows 10/11. After every upload it runs `chmod -R a+rX` on the server folder, so the web server may read the files and open the folders. It uploads only `web\index.html`, `web\.htaccess`, `web\src`, `web\vendor`, `web\assets` and `web\data`. It never uploads `tools`, the venv, the download cache (tens of GB) or `serve.py`. All paths in the app are relative, so it also works in a subfolder (`https://example.ch/cityflight3d/`).
 
 To avoid typing your password for every step, set up an SSH key once:
 
@@ -146,8 +146,11 @@ ssh-keygen -t ed25519
 type %USERPROFILE%\.ssh\id_ed25519.pub | ssh user@example.ch "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"
 ```
 
+**Apache (e.g. shared hosting) instead of nginx:** skip steps 1 and 2. `web/.htaccess` (uploaded by `deploy.bat`) makes Apache send the `.gz` data files unchanged and `.js` files with the right type. Your hosting must allow `.htaccess` files (`AllowOverride`), which almost all do.
+
 **Things to know:**
-- **If a city doesn't load:** open the browser console (F12). An error while reading `buildings.json.gz` almost always means nginx added `Content-Encoding: gzip` (see the `.gz` block above).
+- **"403 Forbidden ... unable to read htaccess file":** the web server isn't allowed to open the folders. `deploy.bat` fixes it after each upload; by hand: `ssh user@server "chmod -R a+rX /path/to/cityflight3d"`.
+- **If a city doesn't load:** open the browser console (F12). An error while reading `buildings.json.gz` almost always means the server added `Content-Encoding: gzip` (nginx: see the `.gz` block above; Apache: check that `.htaccess` was uploaded).
 - **Traffic:** each visitor downloads the city they choose, from 5 MB (St-Aubin) to 80 MB (Zürich) at most. Only 4 to 35 MB is needed to start; the detailed buildings are loaded while flying.
 - **Licences:** OpenStreetMap data (ODbL) and swisstopo open data may be published, as long as the credit line shown in the app stays visible.
 
