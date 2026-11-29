@@ -1149,6 +1149,11 @@ def build_buildings(city, data, dem, records=None):
             continue  # parts only make sense together with their OSM outline
         if not is_part and t.get("building", "no") == "no":
             continue
+        # Moored boats are tagged as buildings in OSM (e.g. the paddle steamer
+        # "Genève", a restaurant boat in Geneva): drawn as a house with a tiled
+        # roof, they looked like a building floating on the lake. Skip them.
+        if t.get("building") in ("ship", "boat", "houseboat"):
+            continue
         for p in el_polygons(el, city):
             # skip tiny sheds and buildings outside the city rectangle
             if p.area < 8 or not city.rect.contains(p.representative_point()):
