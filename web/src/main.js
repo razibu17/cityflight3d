@@ -400,6 +400,8 @@ function resetView() {
   controls.vel.set(0, 0, 0);
   controls.anim = null;
   controls.lookAt(new THREE.Vector3().fromArray(s.target));
+  controls.setMode(navMode); // back to the chosen navigation (Flight or Earth)
+  $('btnOrbit').textContent = 'Orbit (O)';
 }
 
 // Fly to a landmark: approach from the current direction, end up 320 m away
@@ -488,14 +490,33 @@ $('landmarks').addEventListener('change', (e) => {
 
 function toggleOrbit() {
   if (!world) return;
-  controls.setMode(controls.mode === 'fly' ? 'orbit' : 'fly', groundPointAhead());
-  $('btnOrbit').textContent = controls.mode === 'orbit' ? 'Fly (O)' : 'Orbit (O)';
+  // orbit, or back to the chosen navigation
+  controls.setMode(controls.mode === 'orbit' ? navMode : 'orbit', groundPointAhead());
+  $('btnOrbit').textContent = controls.mode === 'orbit' ? 'Back (O)' : 'Orbit (O)';
 }
+
+// The two ways to move around: 'fly' (WASD + mouse look) or 'earth' (drag the
+// map like in Google Earth, see controls/earth.js). The choice is remembered
+// by the browser (localStorage) for the next visit.
+let navMode = localStorage.getItem('cityflight.nav') === 'earth' ? 'earth' : 'fly';
+function setNav(mode) {
+  navMode = mode;
+  localStorage.setItem('cityflight.nav', mode);
+  $('nav').value = mode;
+  $('helpFly').style.display = mode === 'fly' ? '' : 'none';
+  $('helpEarth').style.display = mode === 'earth' ? '' : 'none';
+  $('clickhint').textContent = mode === 'fly' ? 'Click to look around · WASD to fly'
+    : 'Drag to move the map · right-drag to turn · wheel to zoom';
+  if (world && controls.mode !== 'orbit') controls.setMode(mode, groundPointAhead());
+}
+setNav(navMode);
+$('nav').addEventListener('change', (e) => { setNav(e.target.value); e.target.blur(); });
 
 // Keyboard shortcuts: O orbit, R reset, L labels, T/G time.
 addEventListener('keydown', (e) => {
   if (!world || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
   if (e.code === 'KeyO') toggleOrbit();
+  if (e.code === 'KeyN') { setNav(navMode === 'fly' ? 'earth' : 'fly'); $('btnOrbit').textContent = 'Orbit (O)'; }
   if (e.code === 'KeyR') resetView();
   if (e.code === 'KeyL') { $('showLabels').checked = !$('showLabels').checked; world.labels.setEnabled($('showLabels').checked); }
   if (e.code === 'KeyT' || e.code === 'KeyG') {

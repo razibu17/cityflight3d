@@ -120,6 +120,9 @@
       <input type="range" id="time" min="5" max="21.5" step="0.05" value="17.75"></label>
     <label>Clouds <input type="range" id="clouds" min="0" max="1" step="0.01" value="0.45"></label>
     <label>Landmark <select id="landmarks"><option value="">Fly to…</option></select></label>
+    <label>Navigation <select id="nav">
+      <option value="fly">Flight (WASD + mouse look)</option>
+      <option value="earth">Earth (drag the map, like Google Earth)</option></select></label>
     <label>Quality <select id="quality">
       <option value="high">High (shadows + AO + bloom)</option>
       <option value="medium" selected>Medium (shadows)</option>
@@ -129,9 +132,17 @@
     <div class="row"><button id="btnMenu">Change city</button></div>
   </div>
   <div class="panel" id="help">
+    <!-- two versions of the help: main.js shows the one for the chosen navigation -->
+    <div id="helpFly">
     <kbd>Click</kbd> look with mouse · <kbd>Esc</kbd> release<br>
     <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> (ZQSD) move · <kbd>Space</kbd>/<kbd>E</kbd> up · <kbd>C</kbd>/<kbd>Q</kbd> down<br>
-    <kbd>Shift</kbd> boost · <kbd>Wheel</kbd> speed · <kbd>O</kbd> orbit · <kbd>T</kbd>/<kbd>G</kbd> time · <kbd>L</kbd> labels
+    <kbd>Shift</kbd> boost · <kbd>Wheel</kbd> speed · <kbd>O</kbd> orbit · <kbd>N</kbd> Earth navigation · <kbd>T</kbd>/<kbd>G</kbd> time · <kbd>L</kbd> labels
+    </div>
+    <div id="helpEarth" style="display:none">
+    <kbd>Drag</kbd> move the map · <kbd>Right drag</kbd>/<kbd>Shift</kbd>+drag turn &amp; tilt · <kbd>Wheel</kbd> zoom · <kbd>Double-click</kbd> zoom in<br>
+    <kbd>←↑↓→</kbd> move · <kbd>Shift</kbd>+arrows turn &amp; tilt · <kbd>+</kbd>/<kbd>−</kbd> zoom · <kbd>U</kbd> top view, north up<br>
+    <kbd>N</kbd> flight navigation · <kbd>O</kbd> orbit · <kbd>T</kbd>/<kbd>G</kbd> time · <kbd>L</kbd> labels
+    </div>
   </div>
   <div class="panel" id="attrib"></div>
   <div id="clickhint">Click to look around · WASD to fly</div>

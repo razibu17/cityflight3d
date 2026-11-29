@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EarthControls } from './earth.js';
 
 // Free flight: pointer-lock mouse look + WASD (physical keys, so ZQSD on AZERTY works too).
-// Orbit mode (O) for framing screenshots. The camera never goes below terrain/roofs + clearance.
+// Orbit mode (O) for framing screenshots. "Earth" mode (N): Google Earth-style
+// map navigation with the mouse (see earth.js).
+// The camera never goes below terrain/roofs + clearance.
 
 // Key names are `KeyboardEvent.code` values: they name the PHYSICAL key
 // position (as on a US keyboard), not the letter printed on it. That's why
@@ -43,6 +46,8 @@ export class FlightControls {
     this.orbit.minDistance = 30;
     this.orbit.maxDistance = 12000;
     this.onLockChange = () => {};
+    // Google Earth-style navigation (earth.js), used in 'earth' mode
+    this.earth = new EarthControls(camera, dom, heightAt);
 
     // Event handlers. They are stored in properties (this._kd...) so dispose()
     // can remove exactly the same functions later. Arrow functions (=>) keep
@@ -105,17 +110,24 @@ export class FlightControls {
     this.pitch = e.x; this.yaw = e.y;
   }
 
-  // Switch between 'fly' and 'orbit'. In orbit mode we rotate around the ground point in front of the camera.
+  // Switch between 'fly', 'orbit' and 'earth'. In orbit mode we rotate around
+  // the ground point in front of the camera.
   setMode(mode, groundPointAhead) {
     if (mode === this.mode) return;
+    // first switch the old mode off...
+    if (this.mode === 'orbit') this.orbit.enabled = false;
+    if (this.mode === 'earth') this.earth.deactivate();
     this.mode = mode;
+    this.vel.set(0, 0, 0);
+    // ...then the new one on. Orbit and Earth need the normal mouse cursor.
+    if (mode !== 'fly' && document.pointerLockElement) document.exitPointerLock();
     if (mode === 'orbit') {
-      if (document.pointerLockElement) document.exitPointerLock();
       this.orbit.target.copy(groundPointAhead);
       this.orbit.enabled = true;
       this.orbit.update();
+    } else if (mode === 'earth') {
+      this.earth.activate();
     } else {
-      this.orbit.enabled = false;
       this.syncFromCamera();
     }
   }
@@ -149,12 +161,19 @@ export class FlightControls {
       cam.quaternion.slerpQuaternions(a.q0, a.q1, Math.min(1, s * 1.4));
       if (k >= 1) {
         this.anim = null;
-        if (this.mode === 'orbit') { this.orbit.target.copy(a.target); this.orbit.update(); } else this.syncFromCamera();
+        if (this.mode === 'orbit') { this.orbit.target.copy(a.target); this.orbit.update(); }
+        else if (this.mode === 'earth') this.earth.activate(); // take over the new direction
+        else this.syncFromCamera();
       }
       return;
     }
     if (this.mode === 'orbit') {
       this.orbit.update();
+      this.clampAboveGround();
+      return;
+    }
+    if (this.mode === 'earth') {
+      this.earth.update(dt);
       this.clampAboveGround();
       return;
     }
@@ -201,5 +220,6 @@ export class FlightControls {
     this.dom.removeEventListener('mousedown', this._md);
     this.dom.removeEventListener('wheel', this._wheel);
     this.orbit.dispose();
+    this.earth.dispose();
   }
 }
