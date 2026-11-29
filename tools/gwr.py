@@ -114,11 +114,15 @@ def floors_for(polys, city, cantons, cache_dir, log=print, egids=None):
     return [r if r is not None else f for r, f in zip(result, found)]
 
 
-# Building classes (GKLAS) of halls: farm buildings, industrial halls,
-# warehouses, garages and sports halls. They are often tall (a barn's ridge is
+# Building classes (GKLAS) of halls. They are often tall (a barn's ridge is
 # 12-15 m high) but have no floors inside: they get the "industrial" facade
 # instead of rows of windows (see build_buildings).
-HALL_CLASSES = {1241, 1242, 1251, 1252, 1265, 1271, 1272, 1273, 1274, 1275, 1276, 1277, 1278}
+#   1242 garages              1251 industrial buildings   1252 tanks, silos, warehouses
+#   1265 sports halls         1271 farm buildings         1274 other small buildings (sheds)
+#   1276 livestock buildings  1277 crop growing (greenhouses...)  1278 other farm buildings
+# NOT halls, although close in the list: 1241 stations and terminals,
+# 1272 churches, 1273 monuments: they keep their normal facades.
+HALL_CLASSES = {1242, 1251, 1252, 1265, 1271, 1274, 1276, 1277, 1278}
 
 
 def classes_for(polys, city, cantons, cache_dir, log=print):
