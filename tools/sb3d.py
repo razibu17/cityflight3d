@@ -288,6 +288,16 @@ def roof_flatness(b):
     return up / total if total else 1.0
 
 
+def max_slope_rise(b):
+    """Largest height difference within ONE roof surface (0 for flat roofs)."""
+    rise = 0.0
+    for poly in b["roofs"]:
+        z = poly[0][:, 2]
+        if len(z):
+            rise = max(rise, float(z.max() - z.min()))
+    return rise
+
+
 def make_records(blds, osm_b, city, el_polygons, parse_num):
     """Turn swissBUILDINGS3D buildings into records for build_buildings():
     {"id", "tags", "poly", "part", "uid"}. Tags that OSM knows better (building
@@ -318,7 +328,11 @@ def make_records(blds, osm_b, city, el_polygons, parse_num):
         tags.setdefault("building", "yes")
         rmax, rmin = b.get("roof_max", g + 6), b.get("roof_min", g + 6)
         tags["height"] = f"{max(rmax - g, 2.5):.2f}"
-        rh = max(rmax - rmin, 0.0)
+        # Roof height for the far box. "Highest minus lowest roof point" is wrong for
+        # big stepped buildings (e.g. the terraces of the Flon in Lausanne): it gave
+        # 20-40 m pointed roofs that don't exist. A real sloped roof only rises from
+        # its own lower edge to its ridge, so measure every roof surface on its own.
+        rh = min(max(rmax - rmin, 0.0), max_slope_rise(b))
         # Flat or pitched? Look at the roof surfaces themselves: a stepped tower
         # with flat terraces has a big height range but no slope at all.
         flat = rh < 0.8 or roof_flatness(b) > 0.95

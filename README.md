@@ -24,7 +24,7 @@ The code is written to be read and learned from: every file starts with an expla
 
 ## Getting started (from a fresh clone)
 
-The repository holds the code but not the generated city data: about 170 MB, rebuilt by the Python pipeline.
+The repository holds the code but not the generated city data: about 240 MB, rebuilt by the Python pipeline.
 
 **The easy way:** install Python 3.12 or newer (python.org, tick "Add python.exe to PATH"), then double-click **`setup.bat`**. It does steps 1 to 3 below for you: it asks whether you want the big national building file, then builds all six cities. If it is interrupted, run it again: finished steps are skipped. Then start the app with `run.bat`.
 
@@ -132,7 +132,7 @@ sudo certbot --nginx -d cityflight.example.ch
 **3. Upload from your computer with `deploy.bat`.** The first time you run it, it creates `deploy_settings.bat`. Write your server's address (`user@address`, as for `ssh`) and folder in it. That file stays on your computer: it's in `.gitignore`.
 
 ```bat
-deploy.bat              everything: the code and all cities (about 430 MB)
+deploy.bat              everything: the code and all cities (about 240 MB)
 deploy.bat code         only the code, after changing web\src (about 15 MB)
 deploy.bat lausanne     only one city, after rebuilding it
 ```
@@ -148,7 +148,7 @@ type %USERPROFILE%\.ssh\id_ed25519.pub | ssh user@example.ch "mkdir -p ~/.ssh &&
 
 **Things to know:**
 - **If a city doesn't load:** open the browser console (F12). An error while reading `buildings.json.gz` almost always means nginx added `Content-Encoding: gzip` (see the `.gz` block above).
-- **Traffic:** each visitor downloads the city they choose, from 10 MB (St-Aubin) to 140 MB (Zürich).
+- **Traffic:** each visitor downloads the city they choose, from 5 MB (St-Aubin) to 80 MB (Zürich) at most. Only 4 to 35 MB is needed to start; the detailed buildings are loaded while flying.
 - **Licences:** OpenStreetMap data (ODbL) and swisstopo open data may be published, as long as the credit line shown in the app stays visible.
 
 ---
