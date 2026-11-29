@@ -1137,11 +1137,11 @@ def darken(c, f):
 # heights (e.g. a church nave and its tower). When a building has parts, we
 # draw the parts instead of the overall outline.
 # ---------------------------------------------------------------------------
-def build_buildings(city, data, dem, records=None):
+def build_buildings(city, data, dem, records=None, water=None):
     # records: ready-made building records (from swissBUILDINGS3D, see sb3d.py).
     # OSM buildings are then only kept where swissBUILDINGS3D has NOTHING: abroad
     # (e.g. the French part of the Geneva area) and buildings newer than the survey.
-    recs = []
+    recs, ships = [], []
     for el in data["elements"]:
         t = el.get("tags", {})
         is_part = t.get("building:part", "no") != "no"
@@ -1150,9 +1150,11 @@ def build_buildings(city, data, dem, records=None):
         if not is_part and t.get("building", "no") == "no":
             continue
         # Moored boats are tagged as buildings in OSM (e.g. the paddle steamer
-        # "Genève", a restaurant boat in Geneva): drawn as a house with a tiled
-        # roof, they looked like a building floating on the lake. Skip them.
+        # "Genève", a restaurant boat in Geneva). Drawn as a house with a tiled
+        # roof, they looked like a building floating on the lake: they get a
+        # ship shape instead (see make_ship below).
         if t.get("building") in ("ship", "boat", "houseboat"):
+            ships += [(el["id"], p) for p in el_polygons(el, city) if p.area >= 8]
             continue
         for p in el_polygons(el, city):
             # skip tiny sheds and buildings outside the city rectangle
@@ -1359,7 +1361,65 @@ def build_buildings(city, data, dem, records=None):
             "uid": r.get("uid"),  # swissBUILDINGS3D building id (None for OSM buildings)
         })
         footprints.append((poly, top + rh))
+    for sid, poly in ships:
+        for rec in make_ship(city, poly, sid, dem, water):
+            out.append(rec)
+            footprints.append((rec["poly"], rec["top"]))
+            del rec["poly"]
+    if ships:
+        log(f"  ships: {len(ships)}")
     return out, footprints
+
+
+# A moored boat (OSM building=ship/boat/houseboat), built from 3 flat-roofed
+# boxes on its outline:
+#   hull      dark, from below the water up to 1.6 m above it, wooden deck
+#   deckhouse white, set back from the edge of the hull, 2.6 m high
+#   upper deck white, smaller again (only on big boats)
+# The window texture of the "office" facade style gives the white decks their
+# bands of windows. Returns records in the same format as build_buildings().
+def make_ship(city, outline, sid, dem, water):
+    rng = random.Random(sid)
+    poly = orient(outline.simplify(0.2, preserve_topology=True), 1.0)
+    c = poly.centroid
+    # height of the water surface under the boat: the water grid (NaN where
+    # there is no water) around the centre, otherwise the lowest terrain point
+    level = None
+    if water is not None:
+        j, i = city.grid_px([(c.x, c.y)])[0]
+        j, i = int(j), int(i)
+        win = water[max(i - 3, 0):i + 4, max(j - 3, 0):j + 4]
+        if np.isfinite(win).any():
+            level = float(np.nanmedian(win))
+    if level is None:
+        ext = np.array(poly.exterior.coords)
+        level = float(city.sample(dem, ext[:, 0], ext[:, 1]).min())
+    # the narrow width of the boat decides how far the decks are set back
+    width = 2 * poly.area / max(poly.length, 1)  # (about the width for a long thin shape)
+    hull_top = level + 1.6
+    decks = [(poly, level - 2.0, hull_top, 0x2E3742, 0xA88B62, 4)]  # (outline, bottom, top, wall, deck, style)
+    inner = poly.buffer(-max(1.0, width * 0.15), join_style=2)
+    if inner.geom_type == "Polygon" and inner.area > 10:
+        decks.append((inner, hull_top, hull_top + 2.6, 0xF1EFE9, 0xD6D4CC, 3))
+        upper = inner.buffer(-max(1.5, width * 0.12), join_style=2)
+        if upper.geom_type == "Polygon" and upper.area > 25 and poly.area > 250:
+            decks.append((upper, hull_top + 2.6, hull_top + 5.0, 0xF1EFE9, 0xC9C7BF, 3))
+    out = []
+    for q, b, t, wc, rc, style in decks:
+        q = orient(q, 1.0)
+        rv, rt, rh, det, wall_extra = make_roof(q, "flat", 0, rng)
+        colours = {"wall": wc, "soffit": darken(wc, 0.72), "roof": rc, "glass": 0x3A424C, "chimney": wc,
+                   "cap": 0x3B3835, "parapet": 0xF4F2EC, "coping": 0xF4F2EC}  # white railings
+        dv, dc = [], []
+        for pa, pb, pc, key in det.tris:
+            for p in (pa, pb, pc):
+                dv += [round(float(p[0]), 2), round(float(t + p[2]), 2), round(float(-p[1]), 2)]
+            dc.append(colours[key])
+        rings = [np.array(q.exterior.coords)[:-1]] + [np.array(h.coords)[:-1] for h in q.interiors]
+        out.append({"c": (c.x, c.y), "rings": rings, "b": b, "t": t + wall_extra, "wc": wc,
+                    "rv": np.column_stack([rv[:, 0], t + rv[:, 2], -rv[:, 1]]), "rt": rt, "rc": rc,
+                    "top": t + rh, "style": style, "det": [dv, dc], "uid": None, "poly": q})
+    return out
 
 
 # ----------------------------------------------------------------------------- ground texture
@@ -2237,7 +2297,7 @@ out center tags;"""
         city.sources["buildings3d"] = year_range(yrs) + (f" (mostly {main_year})" if share < 1 else "")
         city.sources["buildings3dMain"] = round(share * 100)
     records = sb3d.make_records(sb_blds, osm_b, city, el_polygons, parse_num)
-    blds, footprints = build_buildings(city, osm_b, terrain, records)
+    blds, footprints = build_buildings(city, osm_b, terrain, records, water=filled)
     for bl in blds:
         if bl.get("uid"):
             bl["det"] = [[], []]  # no invented dormers/chimneys: the real ones are in the detailed meshes
