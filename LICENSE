@@ -20,13 +20,3 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----------------------------------------------------------------------------
-This licence covers the CityFlight 3D source code in this repository. It
-does not cover:
-  - web/vendor/three/       three.js, under its own MIT licence (see the
-                            LICENSE file in that folder)
-  - the Barlow Condensed font, under the SIL Open Font License
-  - the map data the pipeline downloads and the city files it builds:
-    OpenStreetMap data (ODbL, © OpenStreetMap contributors), swisstopo
-    open data, the federal building register (FSO), the cadastral survey
-    (geodienste.ch) and Mapzen/AWS Terrain Tiles, each under its own terms.
