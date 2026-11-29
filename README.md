@@ -261,8 +261,13 @@ The Quality setting goes from Low (no shadows) through Medium (shadows + bloom) 
 
 The Clouds slider sets the cloud cover. At night, street lamps light up the streets and windows light up at random.
 
+## Licence
+
+The CityFlight 3D source code is free to use, change and share under the **MIT licence** (see [`LICENSE`](LICENSE)): you only have to keep the copyright and licence notice. The third-party code and the map data below keep their own licences.
+
 ## Data attribution and third-party code
 
 - Map data © OpenStreetMap contributors (ODbL) · terrain and buildings © swisstopo (swissALTI3D, swissBUILDINGS3D 3.0, free geodata) · Terrain Tiles (Mapzen / AWS Open Data).
+- Floor counts and building classes: federal register of buildings and dwellings (GWR), Federal Statistical Office · newer building outlines: cadastral survey, via geodienste.ch.
 - [three.js](https://threejs.org) r170, MIT licence (`web/vendor/three/LICENSE`). `web/assets/waternormals.jpg` comes from the three.js examples.
 - Barlow Condensed font, SIL Open Font License.
