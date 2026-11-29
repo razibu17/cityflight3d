@@ -13,3 +13,6 @@ Capture d*.png
 
 # Your web server's address for deploy.bat (personal: not shared)
 deploy_settings.bat
+
+# a private copy of deploy.bat with server address and login data: never upload
+deploy secret.bat
