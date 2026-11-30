@@ -29,7 +29,8 @@ import { srgbToLinear } from '../data.js';
 // w = width in metres, c = colour (0xRRGGBB, same colours as in build_city.py),
 // kerb = draw a light kerb/sidewalk band this much wider than the road,
 // dash = draw a dashed white centre line.
-const ROAD_STYLE = {
+// (exported: lamps.js needs the widths to put the street lamps beside the roads)
+export const ROAD_STYLE = {
   motorway: { w: 15, c: 0x58585c, kerb: 3, dash: true },
   trunk: { w: 13, c: 0x5c5c5f, kerb: 3, dash: true },
   primary: { w: 11, c: 0x646362, kerb: 3, dash: true },
@@ -54,7 +55,7 @@ for (const k of ['motorway', 'trunk', 'primary', 'secondary', 'tertiary']) {
 const KERB_COLOUR = 0xa6a094;
 const DASH_COLOUR = 0xe6e4dc;
 // railways: gravel "ballast" band (none for trams: they run in the street) and two steel rails
-const RAIL_STYLE = {
+export const RAIL_STYLE = {
   'rail:rail': { ballast: 4.2, gauge: 1.435 },
   'rail:light_rail': { ballast: 3.4, gauge: 1.435 },
   'rail:subway': { ballast: 3.4, gauge: 1.435 },
