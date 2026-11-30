@@ -2,7 +2,7 @@
 
 Free-roam 3D flights over Swiss cities, built from OpenStreetMap and swisstopo data.
 
-**Try it online: [cityflight3d.oschafer.com](https://cityflight3d.oschafer.com)** (all six cities, nothing to install; a desktop browser with a mouse works best).
+**Try it online: [cityflight3d.oschafer.com](https://cityflight3d.oschafer.com)** (all nine cities, nothing to install; a desktop browser with a mouse works best).
 
 **This is the second version of CityFlight.** The first version (folder `cityflight`) guesses building heights and roof shapes from OpenStreetMap. This version uses **swissBUILDINGS3D 3.0** from swisstopo instead: a measured 3D model of every Swiss building with real heights, roof shapes, overhangs and dormers. Everything else (terrain, water, trees, roads, labels, sky) works as in the first version.
 
