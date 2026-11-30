@@ -54,6 +54,10 @@ const CITIES = [
   { id: 'lugano', name: 'Lugano', subtitle: 'Centro · Lago · Paradiso · Castagnola' },
   { id: 'neuchatel', name: 'Neuchâtel', subtitle: 'Collégiale · Lac · Serrières · La Coudre' },
   { id: 'sion', name: 'Sion', subtitle: 'Valère · Tourbillon · Rhône' },
+  { id: 'luzern', name: 'Luzern', subtitle: 'Altstadt · Reuss · Vierwaldstättersee · Kriens' },
+  { id: 'winterthur', name: 'Winterthur', subtitle: 'Altstadt · Töss · Wülflingen · Seen' },
+  { id: 'stgallen', name: 'St. Gallen', subtitle: 'Stiftsbezirk · Rosenberg · Bruggen · Neudorf' },
+  { id: 'biel', name: 'Biel/Bienne', subtitle: 'Altstadt · Bielersee · Nidau · Bözingen' },
 ];
 // Short helper: $('menu') returns the HTML element with id="menu".
 const $ = (id) => document.getElementById(id);

@@ -5,7 +5,7 @@ __pycache__/
 # Downloads cache of the pipeline (terrain, swissBUILDINGS3D and OSM files): several GB, re-downloadable
 tools/cache/
 
-# Generated city data (~250 MB + detailed building chunks): rebuilt by tools/build_city.py
+# Generated city data (~400 MB): rebuilt by tools/build_city.py
 web/data/
 
 # Reference screenshots taken from beben.ch (not ours to publish)

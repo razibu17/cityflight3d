@@ -225,5 +225,106 @@
     "gwr": [
       "vs"
     ]
+  },
+  {
+    "id": "luzern",
+    "name": "Luzern",
+    "subtitle": "Altstadt · Reuss · Vierwaldstättersee · Kriens",
+    "bbox": [
+      8.255,
+      47.025,
+      8.36,
+      47.08
+    ],
+    "start": {
+      "cam": [
+        8.322,
+        47.046,
+        180
+      ],
+      "target": [
+        8.3075,
+        47.0517
+      ]
+    },
+    "gwr": [
+      "lu"
+    ]
+  },
+  {
+    "id": "winterthur",
+    "name": "Winterthur",
+    "subtitle": "Altstadt · Töss · Wülflingen · Seen",
+    "bbox": [
+      8.68,
+      47.47,
+      8.79,
+      47.53
+    ],
+    "start": {
+      "cam": [
+        8.737,
+        47.49,
+        220
+      ],
+      "target": [
+        8.729,
+        47.4995
+      ]
+    },
+    "gwr": [
+      "zh"
+    ]
+  },
+  {
+    "id": "stgallen",
+    "name": "St. Gallen",
+    "subtitle": "Stiftsbezirk · Rosenberg · Bruggen · Neudorf",
+    "bbox": [
+      9.295,
+      47.395,
+      9.435,
+      47.45
+    ],
+    "start": {
+      "cam": [
+        9.384,
+        47.416,
+        180
+      ],
+      "target": [
+        9.377,
+        47.4233
+      ]
+    },
+    "gwr": [
+      "sg",
+      "ar"
+    ]
+  },
+  {
+    "id": "biel",
+    "name": "Biel/Bienne",
+    "subtitle": "Altstadt · Bielersee · Nidau · Bözingen",
+    "bbox": [
+      7.19,
+      47.11,
+      7.305,
+      47.165
+    ],
+    "start": {
+      "cam": [
+        7.232,
+        47.13,
+        200
+      ],
+      "target": [
+        7.2445,
+        47.1405
+      ]
+    },
+    "gwr": [
+      "be"
+    ]
   }
 ]

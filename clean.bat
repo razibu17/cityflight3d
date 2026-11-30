@@ -2,7 +2,7 @@
 REM ===========================================================================
 REM  CityFlight 3D - free disk space ("make clean")
 REM
-REM  Deletes the download cache tools\cache (about 35 GB with all nine cities):
+REM  Deletes the download cache tools\cache (about 36 GB with all 13 cities):
 REM  the national swisstopo buildings database, the OpenStreetMap file, the
 REM  terrain tiles, the building register and the cadastral survey downloads.
 REM  Everything in it can be downloaded again (setup.bat or build_city.py do it
@@ -26,7 +26,7 @@ if not exist tools\cache (
 )
 
 echo This deletes tools\cache: all downloaded data used to build the cities
-echo (about 35 GB). The built cities in web\data are kept.
+echo (about 36 GB). The built cities in web\data are kept.
 echo.
 REM choice waits for Y or N; "errorlevel 2" means N was pressed
 choice /c YN /m "Delete the download cache now"

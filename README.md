@@ -22,6 +22,10 @@ Cities, picked at start-up:
 - **Lugano:** the centre and the lake, from Paradiso and Monte San Salvatore to Cassarate, Castagnola and Monte Brè.
 - **Neuchâtel:** the old town with the Collégiale and the château, from Serrières to La Coudre, up towards Chaumont.
 - **Sion:** the old town with Valère and Tourbillon, and the Rhône plain.
+- **Luzern:** the old town, the Reuss and the lake, with Kriens, Littau and Emmenbrücke.
+- **Winterthur:** with Töss, Wülflingen, Oberwinterthur and Seen.
+- **St. Gallen:** the abbey district and the old town, from Winkeln and Bruggen to Neudorf.
+- **Biel/Bienne:** the old town and the end of the lake, with Nidau, Bözingen and Mett.
 
 The code is written to be read and learned from: every file starts with an explanation, and the comments explain the *why* as well as the *what*. See [A tour of the code](#a-tour-of-the-code) below.
 
@@ -29,9 +33,9 @@ The code is written to be read and learned from: every file starts with an expla
 
 ## Getting started (from a fresh clone)
 
-The repository holds the code but not the generated city data: about 240 MB, rebuilt by the Python pipeline.
+The repository holds the code but not the generated city data: about 400 MB, rebuilt by the Python pipeline.
 
-**The easy way:** install Python 3.12 or newer (python.org, tick "Add python.exe to PATH"), then double-click **`setup.bat`**. It does steps 1 to 3 below for you: it asks whether you want the big national building file, then builds all nine cities. If it is interrupted, run it again: finished steps are skipped. Then start the app with `run.bat`.
+**The easy way:** install Python 3.12 or newer (python.org, tick "Add python.exe to PATH"), then double-click **`setup.bat`**. It does steps 1 to 3 below for you: it asks whether you want the big national building file, then builds all 13 cities. If it is interrupted, run it again: finished steps are skipped. Then start the app with `run.bat`.
 
 The same steps by hand, on Windows:
 
@@ -53,7 +57,7 @@ curl -L -o tools\cache\pbf\switzerland-latest.osm.pbf https://download.geofabrik
 cityflight3d_venv\Scripts\python tools\extract_osm.py
 ```
 
-**3. Build one city, or all nine.** The terrain and swissBUILDINGS3D tiles are downloaded automatically: about 200 MB for Bern or Genève, up to 1 GB for Zürich. Building takes from about 2 minutes for Bern to about 15 minutes for Zürich:
+**3. Build one city, or all 13.** The terrain and swissBUILDINGS3D tiles are downloaded automatically: about 200 MB for Bern or Genève, up to 1 GB for Zürich. Building takes from about 2 minutes for Bern to about 15 minutes for Zürich:
 
 ```bat
 cityflight3d_venv\Scripts\python tools\build_city.py bern
@@ -84,7 +88,7 @@ If you skip step 2, `build_city.py` falls back to querying the public Overpass s
 
 ---
 
-**Freeing disk space.** The downloads in `tools\cache` take about 35 GB once all nine cities are built. Once the cities are built, `clean.bat` deletes them; the app still runs and can still be uploaded. Building a city again downloads what it needs.
+**Freeing disk space.** The downloads in `tools\cache` take about 36 GB once all 13 cities are built. Once the cities are built, `clean.bat` deletes them; the app still runs and can still be uploaded. Building a city again downloads what it needs.
 
 ## Publishing on a web server (nginx or Apache)
 
@@ -139,7 +143,7 @@ sudo certbot --nginx -d cityflight.example.ch
 **3. Upload from your computer with `deploy.bat`.** The first time you run it, it creates `deploy_settings.bat`. Write your server's address (`user@address`, as for `ssh`) and folder in it. That file stays on your computer: it's in `.gitignore`.
 
 ```bat
-deploy.bat              everything: the code and all cities (about 240 MB)
+deploy.bat              everything: the code and all cities (about 400 MB)
 deploy.bat code         only the code, after changing web\src (about 15 MB)
 deploy.bat lausanne     only one city, after rebuilding it
 ```
@@ -170,7 +174,7 @@ cityflight/
 ├── setup.bat                 one-time setup: environment, downloads, build all cities
 ├── run.bat                   start the web server (on your computer)
 ├── deploy.bat                upload the app to your own web server (see "Publishing")
-├── clean.bat                 free disk space: delete the download cache (about 35 GB)
+├── clean.bat                 free disk space: delete the download cache (about 36 GB)
 ├── tools/                    PYTHON: runs once per city, on your computer
 │   ├── sb3d.py               swissBUILDINGS3D: download, read, far boxes + near meshes
 │   ├── wkb3d.py              reads the 3D geometries of the FileGDB files
@@ -244,7 +248,7 @@ cityflight/
 - **Bridges:** OSM bridge outlines (`man_made=bridge`) become one deck over the whole outline. The deck height is fitted to the banks, with parapets and piers. Bridge ways without an outline get a deck along the line.
 - **Horizon:** a 80×80 km low-res terrain from AWS Terrain Tiles. In the browser, height-dependent haze (`web/src/fx/haze.js`) fades distant blocks into the horizon colour.
 - **Roads:** painted into the ground image for the distance. Every road centre line is also exported (`roads.bin.gz`) together with a road-free ground image (`ground_base.jpg`). Near the camera, the browser draws the roads crisply, with kerbs, dashed centre lines and rails, into two textures that follow you (about 0.3 m per pixel within 600 m and 1.2 m within 2.4 km).
-- **How recent is it?** swissBUILDINGS3D is published every year, but each building is only as recent as the aerial images it was measured from (in St-Aubin: 2023 for most, 2016 for a quarter). Buildings built since then come from the **cadastral survey** (`tools/cadastre.py`, geodienste.ch), which the communes keep up to date. It is free for most cantons, but not for Vaud: for Lausanne the newest buildings come from OSM only. The city cards in the start menu show the date of every source.
+- **How recent is it?** swissBUILDINGS3D is published every year, but each building is only as recent as the aerial images it was measured from (in St-Aubin: 2023 for most, 2016 for a quarter). Buildings built since then come from the **cadastral survey** (`tools/cadastre.py`, geodienste.ch), which the communes keep up to date. It is free for most cantons, but the service returns no buildings for Lausanne, Neuchâtel and Luzern: there the newest buildings come from OSM only. The city cards in the start menu show the date of every source.
 - **Floor counts:** buildings that only exist in OSM (newer than the swisstopo survey) take their number of floors from the federal building register (GWR, `tools/gwr.py`). It is downloaded once per canton from the Federal Statistical Office (cantons listed under `"gwr"` in `tools/cities.json`). A measured OSM `height` still wins.
 - **Output:** compact files in `web/data/<city>/`. Every file is gzip-compressed and unpacked by the browser (`DecompressionStream`). Height grids are stored as differences between neighbouring cells, the surface grid as "surface minus terrain", trees as 6 bytes each, and the near-view building meshes with shared corners, 1 cm integer positions and "byte planes" (`pack_chunk()` in `tools/sb3d.py`). Together this halves the download.
 

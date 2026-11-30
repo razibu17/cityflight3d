@@ -9,7 +9,7 @@ the surfaces with Genre = "batiment" are the buildings). Each building also
 carries its EGID, the number of the same building in the federal building
 register (GWR, see gwr.py): this is how we find its number of floors.
 
-Not every canton takes part: at the time of writing Vaud (Lausanne) does not.
+Not every canton takes part: at the time of writing Lausanne, Neuchâtel and Luzern get nothing.
 There the download simply returns no buildings and nothing changes.
 """
 import datetime

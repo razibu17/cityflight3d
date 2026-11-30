@@ -8,7 +8,7 @@ REM  copy program built into Windows 10/11). See "Publishing on a web server"
 REM  in README.md for the nginx configuration.
 REM
 REM  Usage (from a terminal in this folder, or double-click for "all"):
-REM    deploy.bat              everything: the code and all cities (~240 MB)
+REM    deploy.bat              everything: the code and all cities (~400 MB)
 REM    deploy.bat code         only the code (after changing web\src etc., ~15 MB)
 REM    deploy.bat lausanne     only one city (after rebuilding it)
 REM
