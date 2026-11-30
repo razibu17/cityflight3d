@@ -81,6 +81,12 @@
   #side select option { background: #23262c; }
   #side button { flex: 1; }
   #side button:hover, #side select:hover { border-color: var(--acc); }
+  /* Header line of the side panel; folded, the panel shows only this line. */
+  #side .head { display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none;
+    color: var(--mut); font-size: 15px; letter-spacing: .04em; }
+  #side .head button { flex: none; padding: 0 8px; line-height: 20px; }
+  #side.folded { width: auto; min-width: 150px; padding-top: 6px; padding-bottom: 6px; }
+  #side.folded > :not(.head) { display: none; }
   #help { left: 14px; bottom: 14px; font-size: 12px; color: var(--mut); line-height: 1.6; }
   #help kbd { display: inline-block; min-width: 18px; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px;
     color: var(--txt); background: rgba(255,255,255,0.06); font: 11px/16px system-ui; text-align: center; }
@@ -121,6 +127,9 @@
     <div class="stats" id="stats"></div>
   </div>
   <div class="panel" id="side">
+    <!-- click the header to fold the panel to this single line (main.js remembers the choice) -->
+    <div class="head" id="sideHead" title="Show / hide the settings">
+      <span class="cond">Settings</span><button id="btnFold" aria-label="Show / hide the settings">▾</button></div>
     <label>Time of day <span id="timeVal" class="cond" style="color:var(--txt);font-size:16px"></span>
       <input type="range" id="time" min="5" max="21.5" step="0.05" value="17.75"></label>
     <label>Clouds <input type="range" id="clouds" min="0" max="1" step="0.01" value="0.45"></label>

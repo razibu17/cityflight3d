@@ -51,6 +51,9 @@ const CITIES = [
   { id: 'geneve', name: 'Genève', subtitle: 'Vieille-Ville · Rade · Carouge · Cologny' },
   { id: 'basel', name: 'Basel', subtitle: 'Münster · Rhein · Kleinbasel · Riehen' },
   { id: 'staubin', name: 'St-Aubin (FR)', subtitle: 'Broye · commune OFS 2041' },
+  { id: 'lugano', name: 'Lugano', subtitle: 'Centro · Lago · Paradiso · Castagnola' },
+  { id: 'neuchatel', name: 'Neuchâtel', subtitle: 'Collégiale · Lac · Serrières · La Coudre' },
+  { id: 'sion', name: 'Sion', subtitle: 'Valère · Tourbillon · Rhône' },
 ];
 // Short helper: $('menu') returns the HTML element with id="menu".
 const $ = (id) => document.getElementById(id);
@@ -517,6 +520,19 @@ function setNav(mode) {
 }
 setNav(navMode);
 $('nav').addEventListener('change', (e) => { setNav(e.target.value); e.target.blur(); });
+
+// The settings panel on the right can be folded to its header line, to see
+// more of the city. The choice is remembered like the navigation mode.
+function setFolded(folded) {
+  $('side').classList.toggle('folded', folded);
+  $('btnFold').textContent = folded ? '▸' : '▾';
+  localStorage.setItem('cityflight.sideFolded', folded ? '1' : '0');
+}
+setFolded(localStorage.getItem('cityflight.sideFolded') === '1');
+$('sideHead').addEventListener('click', () => {
+  setFolded(!$('side').classList.contains('folded'));
+  $('btnFold').blur(); // so Space (flying up) doesn't press the button again
+});
 
 // Keyboard shortcuts: O orbit, R reset, L labels, T/G time.
 addEventListener('keydown', (e) => {

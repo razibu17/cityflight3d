@@ -150,5 +150,80 @@
       "fr",
       "vd"
     ]
+  },
+  {
+    "id": "lugano",
+    "name": "Lugano",
+    "subtitle": "Centro · Lago · Paradiso · Castagnola",
+    "bbox": [
+      8.91,
+      45.975,
+      8.99,
+      46.03
+    ],
+    "start": {
+      "cam": [
+        8.962,
+        45.995,
+        200
+      ],
+      "target": [
+        8.9516,
+        46.0046
+      ]
+    },
+    "gwr": [
+      "ti"
+    ]
+  },
+  {
+    "id": "neuchatel",
+    "name": "Neuchâtel",
+    "subtitle": "Collégiale · Lac · Serrières · La Coudre",
+    "bbox": [
+      6.895,
+      46.975,
+      6.975,
+      47.02
+    ],
+    "start": {
+      "cam": [
+        6.935,
+        46.983,
+        200
+      ],
+      "target": [
+        6.9285,
+        46.9923
+      ]
+    },
+    "gwr": [
+      "ne"
+    ]
+  },
+  {
+    "id": "sion",
+    "name": "Sion",
+    "subtitle": "Valère · Tourbillon · Rhône",
+    "bbox": [
+      7.32,
+      46.215,
+      7.4,
+      46.25
+    ],
+    "start": {
+      "cam": [
+        7.352,
+        46.222,
+        220
+      ],
+      "target": [
+        7.3635,
+        46.2335
+      ]
+    },
+    "gwr": [
+      "vs"
+    ]
   }
 ]

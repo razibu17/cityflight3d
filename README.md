@@ -19,6 +19,9 @@ Cities, picked at start-up:
 - **Basel:** with Kleinbasel and Riehen.
 - **Bern:** the old town.
 - **St-Aubin (FR):** the whole commune (OFS 2041), with Les Friques and Villars-le-Grand.
+- **Lugano:** the centre and the lake, from Paradiso and Monte San Salvatore to Cassarate, Castagnola and Monte Brè.
+- **Neuchâtel:** the old town with the Collégiale and the château, from Serrières to La Coudre, up towards Chaumont.
+- **Sion:** the old town with Valère and Tourbillon, and the Rhône plain.
 
 The code is written to be read and learned from: every file starts with an explanation, and the comments explain the *why* as well as the *what*. See [A tour of the code](#a-tour-of-the-code) below.
 
@@ -28,7 +31,7 @@ The code is written to be read and learned from: every file starts with an expla
 
 The repository holds the code but not the generated city data: about 240 MB, rebuilt by the Python pipeline.
 
-**The easy way:** install Python 3.12 or newer (python.org, tick "Add python.exe to PATH"), then double-click **`setup.bat`**. It does steps 1 to 3 below for you: it asks whether you want the big national building file, then builds all six cities. If it is interrupted, run it again: finished steps are skipped. Then start the app with `run.bat`.
+**The easy way:** install Python 3.12 or newer (python.org, tick "Add python.exe to PATH"), then double-click **`setup.bat`**. It does steps 1 to 3 below for you: it asks whether you want the big national building file, then builds all nine cities. If it is interrupted, run it again: finished steps are skipped. Then start the app with `run.bat`.
 
 The same steps by hand, on Windows:
 
@@ -50,7 +53,7 @@ curl -L -o tools\cache\pbf\switzerland-latest.osm.pbf https://download.geofabrik
 cityflight3d_venv\Scripts\python tools\extract_osm.py
 ```
 
-**3. Build one city, or all six.** The terrain and swissBUILDINGS3D tiles are downloaded automatically: about 200 MB for Bern or Genève, up to 1 GB for Zürich. Building takes from about 2 minutes for Bern to about 15 minutes for Zürich:
+**3. Build one city, or all nine.** The terrain and swissBUILDINGS3D tiles are downloaded automatically: about 200 MB for Bern or Genève, up to 1 GB for Zürich. Building takes from about 2 minutes for Bern to about 15 minutes for Zürich:
 
 ```bat
 cityflight3d_venv\Scripts\python tools\build_city.py bern
@@ -81,7 +84,7 @@ If you skip step 2, `build_city.py` falls back to querying the public Overpass s
 
 ---
 
-**Freeing disk space.** The downloads in `tools\cache` take about 35 GB once all six cities are built. Once the cities are built, `clean.bat` deletes them; the app still runs and can still be uploaded. Building a city again downloads what it needs.
+**Freeing disk space.** The downloads in `tools\cache` take about 35 GB once all nine cities are built. Once the cities are built, `clean.bat` deletes them; the app still runs and can still be uploaded. Building a city again downloads what it needs.
 
 ## Publishing on a web server (nginx or Apache)
 
