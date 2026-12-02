@@ -39,6 +39,7 @@ import { FarShadow } from './fx/farshadow.js';
 import { LakeReflection } from './fx/reflection.js';
 import { StreetLamps } from './world/lamps.js';
 import { CityLife } from './world/movers.js';
+import { Vines } from './world/vines.js';
 import { DetailedBuildings } from './world/detailed.js';
 import { Labels } from './ui/labels.js';
 import { FlightControls } from './controls/flight.js';
@@ -261,6 +262,9 @@ async function loadCity(id) {
     roads: loadGzBin(base + 'roads.bin.gz').catch(() => null),
     groundBase: tl.loadAsync(base + 'ground_base.jpg').catch(() => null),
     groundDetail: tl.loadAsync(base + 'ground_detail.jpg').catch(() => null), // optional too
+    // tram and bus lines, vineyard areas: only in cities built with them (see meta.json)
+    transit: meta.transit ? loadGzBin(base + 'transit.bin.gz').catch(() => null) : Promise.resolve(null),
+    vineyards: meta.vineyards ? loadGzJSON(base + 'vineyards.json.gz').catch(() => null) : Promise.resolve(null),
   };
   let done = 0;
   const n = Object.keys(jobs).length;
@@ -281,6 +285,7 @@ async function loadCity(id) {
   setProgress(0.65, 'Building terrain…'); await nextFrame();
   const terr = buildTerrain(meta, terrainHF, d.ground, noise);
   group.add(terr.mesh, terr.skirt, buildFar(meta, d.far, d.farTex, noise));
+  if (terr.fine) group.add(terr.fine); // the fine 4 m terrain around the camera (see terrain.js)
   // sharp roads near the camera (see world/roads.js)
   // Extra code for the terrain shader (see setTerrainParts in world/terrain.js),
   // in the order it runs: sharp roads (swap base ground), ground detail, ... roads painted last.
@@ -320,6 +325,13 @@ async function loadCity(id) {
   const trees = buildTrees(d.trees, meta, atmoUniforms.uTime, noise, terr.heightAt);
   group.add(trees);
   if (trees.children.length) farShadow.patchMaterial(trees.children[0].material); // all tree meshes share one material
+  // rows of vines on the vineyards (world/vines.js)
+  let vines = null;
+  if (d.vineyards && d.vineyards.length) {
+    vines = new Vines(d.vineyards, terr.heightAt);
+    group.add(vines.group);
+    farShadow.patchMaterial(vines.material);
+  }
   const br = buildBridges(d.bridges);
   if (br) { group.add(br); farShadow.patchMaterial(br.material); }
   // street lamps along the roads (world/lamps.js)
@@ -331,12 +343,12 @@ async function loadCity(id) {
     lamps.setNight(timeState.night);
     farShadow.patchMaterial(lamps.poleMat);
   }
-  // cars, pedestrians and boats (world/movers.js). A point is "on the lake" when
+  // cars, trams, buses, pedestrians and boats (world/movers.js). A point is "on the lake" when
   // the terrain there lies well below the lake surface.
   let life = null;
   if (d.roads) {
     const isLake = (x, z) => meta.lakeLevel !== null && terrainHF.inside(x, z) && terrainHF.sample(x, z) < meta.lakeLevel - 1.5;
-    life = new CityLife(d.roads, meta, terr.heightAt, isLake);
+    life = new CityLife(d.roads, meta, terr.heightAt, isLake, d.transit);
     group.add(life.group);
     life.group.traverse((o) => o.layers.set(2)); // layer 2: not in the lake reflection
   }
@@ -350,7 +362,7 @@ async function loadCity(id) {
   labels.setEnabled($('showLabels').checked);
   scene.add(group);
 
-  world = { id, meta, group, surface, farHF, labels, terrainHF, trees, bchunks, roads, groundDetail: d.groundDetail, waterMeshes, lamps, life, terr, detailed };
+  world = { id, meta, group, surface, farHF, labels, terrainHF, trees, bchunks, roads, groundDetail: d.groundDetail, waterMeshes, lamps, life, terr, detailed, vines };
   controls.bounds = f.half * 0.75;
 
   // landmark list
@@ -390,6 +402,7 @@ function unloadCity() {
   if (world.lamps) world.lamps.dispose();
   world.detailed.dispose();
   if (world.life) world.life.dispose();
+  if (world.vines) world.vines.dispose();
   if (world.groundDetail) world.groundDetail.dispose();
   farShadow.disposeCity();
   const keep = new Set([bmats.walls, bmats.roofs, waterMat, fountainMat]);
@@ -631,7 +644,9 @@ function frame() {
     updateTrees(world.trees, camera);
     if (world.lamps) world.lamps.update(camera);
     world.detailed.update(camera); // stream the real 3D buildings near the camera
-    if (world.life) world.life.update(dt, camera); // move cars, people, boats
+    if (world.life) world.life.update(dt, camera); // move cars, trams, buses, people, boats
+    if (world.vines) world.vines.update(camera); // hide the far vine rows
+    world.terr.update(camera); // move the fine terrain patch along
     if (world.roads) world.roads.update(camera); // re-draw the sharp road textures when needed
     cullChunks();
     world.labels.update(camera, innerWidth, innerHeight, dt);

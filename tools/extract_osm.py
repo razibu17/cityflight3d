@@ -47,6 +47,7 @@ LEIS_W = {"park", "garden", "pitch", "playground", "golf_course", "stadium", "sp
 LEIS_R = {"park", "garden", "pitch", "golf_course", "nature_reserve", "stadium"}
 RAILS = {"rail", "tram", "light_rail", "narrow_gauge", "funicular", "subway"}
 WATERWAYS = {"river", "canal", "stream"}
+TRANSIT = {"tram", "bus", "trolleybus"}  # route relations: the lines of trams and buses
 AMEN_E = {"parking", "school", "university", "hospital", "grave_yard"}
 L_TOUR = {"attraction", "museum", "viewpoint", "zoo", "gallery"}
 L_AMEN = {"place_of_worship", "theatre", "townhall", "university", "library"}
@@ -74,6 +75,9 @@ def classify(kind, t):
                    or t.get("leisure") in (LEIS_W if kind == "w" else LEIS_R)):
             out.add("e")
         if mp and t.get("man_made") == "bridge":
+            out.add("e")
+        # public transport lines (the ways they run along, in order): trams and buses
+        if kind == "r" and t.get("type") == "route" and t.get("route") in TRANSIT:
             out.add("e")
         if kind == "w" and ("highway" in t or t.get("railway") in RAILS or t.get("amenity") in AMEN_E
                             or t.get("place") == "square" or "area:highway" in t

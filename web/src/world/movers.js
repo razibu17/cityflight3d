@@ -6,8 +6,15 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 // =============================================================================
 //  A city with nothing moving looks like a model. Here we add:
 //    - cars driving along the streets (on the right-hand side, as in Switzerland),
+//    - trams and buses following their real lines (transit.bin, from the OSM
+//      "route" relations: see export_transit in tools/build_city.py),
 //    - pedestrians walking on footways and squares,
 //    - a few boats crossing the lake.
+//
+//  Trams and articulated buses are long: a rigid 30 m box would cut through
+//  every curve. So a vehicle is made of SECTIONS, each one placed between two
+//  points of the line, one behind the other: around a corner the sections
+//  bend like a real tram.
 //
 //  Only the movers NEAR the camera exist: a fixed "pool" of, say, 70 cars is
 //  spread over the roads within 1.5 km of you. When a car reaches the end of its
@@ -34,6 +41,19 @@ const carGeometry = () => mergeGeometries([
   box(1.6, 0.6, 2.2, 0, 1.2, -0.2, 0x2a2f36),           // cabin with windows
   box(1.85, 0.4, 0.7, 0, 0.35, 1.3, 0x1a1a1a), box(1.85, 0.4, 0.7, 0, 0.35, -1.3, 0x1a1a1a), // wheels
 ]);
+// A tram section (7.5 m) and a bus section (6 m), facing +z. The body is white in
+// the model: the instance colour (the city's tram / bus colour) tints it.
+const tramGeometry = () => mergeGeometries([
+  box(2.4, 2.5, 7.3, 0, 1.75, 0, 0xffffff),            // body
+  box(2.42, 0.9, 6.6, 0, 2.15, 0, 0x2a2f36),           // window band
+  box(1.4, 0.3, 3.0, 0, 3.15, 0, 0x8a8f96),            // roof equipment
+  box(2.2, 0.5, 6.8, 0, 0.35, 0, 0x2b2b2b),            // underbody
+]);
+const busGeometry = () => mergeGeometries([
+  box(2.5, 2.4, 5.9, 0, 1.6, 0, 0xffffff),             // body
+  box(2.52, 0.95, 5.2, 0, 2.05, 0, 0x2a2f36),          // windows
+  box(2.55, 0.5, 0.9, 0, 0.4, 1.8, 0x1a1a1a), box(2.55, 0.5, 0.9, 0, 0.4, -1.8, 0x1a1a1a), // wheels
+]);
 const personGeometry = () => mergeGeometries([
   box(0.4, 0.85, 0.28, 0, 0.45, 0, 0x3a3f4a),            // legs
   box(0.5, 0.65, 0.3, 0, 1.2, 0, 0xffffff),               // body (tinted: clothes colour)
@@ -54,11 +74,14 @@ const CLOTHES = [0x334466, 0x7a2a2a, 0x2d5a3c, 0xc9b27a, 0x555555, 0x9c5a2a, 0xe
 class LineMovers {
   /**
    * lines   = [{ pts: Float32Array [x, z, x, z...], cum: cumulative lengths }]
-   * opts    = { count, radius, speed: [min, max], side (m to the right), colours, geometry }
+   * opts    = { count, radius, speed: [min, max], side (m to the right), colours, geometry,
+   *             sections: [number, length in m] (default [1, 4.3]: one car),
+   *             oneWay: true = always in the direction of the line (tram and bus routes) }
    */
   constructor(lines, opts, heightAt, material) {
     this.lines = lines; this.o = opts; this.heightAt = heightAt;
-    this.mesh = new THREE.InstancedMesh(opts.geometry, material, opts.count);
+    [this.nSec, this.secLen] = opts.sections || [1, 4.3];
+    this.mesh = new THREE.InstancedMesh(opts.geometry, material, opts.count * this.nSec);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); // changes every frame
     this.mesh.frustumCulled = false; // the movers are always around the camera
     this.mesh.castShadow = true;
@@ -76,8 +99,9 @@ class LineMovers {
     const col = new THREE.Color();
     this.agents = [];
     for (let i = 0; i < opts.count; i++) {
-      this.mesh.setColorAt(i, col.set(opts.colours[i % opts.colours.length]));
-      this.agents.push({ line: -1, s: 0, dir: 1, v: 0, seg: 0 });
+      col.set(opts.colours[i % opts.colours.length]);
+      for (let k = 0; k < this.nSec; k++) this.mesh.setColorAt(i * this.nSec + k, col); // same colour for all sections
+      this.agents.push({ line: -1, s: 0, dir: 1, v: 0 });
     }
     this._m = new THREE.Matrix4(); this._q = new THREE.Quaternion(); this._p = new THREE.Vector3();
     this._one = new THREE.Vector3(1, 1, 1); this._up = new THREE.Vector3(0, 1, 0);
@@ -95,41 +119,65 @@ class LineMovers {
       const L = this.lines[li];
       a.line = li;
       a.s = Math.random() * L.cum[L.cum.length - 1];
-      a.dir = Math.random() < 0.5 ? 1 : -1;
+      a.dir = this.o.oneWay || Math.random() < 0.5 ? 1 : -1;
       a.v = this.o.speed[0] + Math.random() * (this.o.speed[1] - this.o.speed[0]);
-      a.seg = 0;
       return true;
     }
     a.line = -1;
     return false;
   }
 
+  // The point at distance s along line L (binary search in the cumulative lengths).
+  pointAt(L, s, out) {
+    const cum = L.cum;
+    let lo = 0, hi = cum.length - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (cum[mid] <= s) lo = mid; else hi = mid; }
+    const t = Math.min(Math.max((s - cum[lo]) / Math.max(cum[hi] - cum[lo], 1e-6), 0), 1);
+    out[0] = L.pts[2 * lo] + (L.pts[2 * hi] - L.pts[2 * lo]) * t;
+    out[1] = L.pts[2 * lo + 1] + (L.pts[2 * hi + 1] - L.pts[2 * lo + 1]) * t;
+    // on a bridge (both points have a deck height): the height along the deck
+    out[2] = L.ys && !Number.isNaN(L.ys[lo]) && !Number.isNaN(L.ys[hi]) ? L.ys[lo] + (L.ys[hi] - L.ys[lo]) * t : NaN;
+    return out;
+  }
+
+  hide(i) { for (let k = 0; k < this.nSec; k++) this.mesh.setMatrixAt(i * this.nSec + k, this._hidden); }
+
   update(dt, camera) {
     const cx = camera.position.x, cz = camera.position.z, R = this.o.radius;
+    const f = [0, 0, 0], b = [0, 0, 0], len = this.secLen;
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
-      if (a.line < 0 && !this.spawn(a, cx, cz)) { this.mesh.setMatrixAt(i, this._hidden); continue; }
+      if (a.line < 0 && !this.spawn(a, cx, cz)) { this.hide(i); continue; }
       let L = this.lines[a.line];
       a.s += a.v * a.dir * dt;
       const total = L.cum[L.cum.length - 1];
-      if (a.s < 0 || a.s > total) { // end of the street: start again somewhere else
-        if (!this.spawn(a, cx, cz)) { this.mesh.setMatrixAt(i, this._hidden); continue; }
+      if (a.s < 0 || a.s > total) { // end of the line: start again somewhere else
+        if (!this.spawn(a, cx, cz)) { this.hide(i); continue; }
         L = this.lines[a.line];
       }
-      // find the segment containing distance s (move the "cursor" a.seg forward/back)
-      const cum = L.cum;
-      while (a.seg < cum.length - 2 && cum[a.seg + 1] < a.s) a.seg++;
-      while (a.seg > 0 && cum[a.seg] > a.s) a.seg--;
-      const k = a.seg, t = (a.s - cum[k]) / Math.max(cum[k + 1] - cum[k], 1e-6);
-      const ax = L.pts[2 * k], az = L.pts[2 * k + 1], bx = L.pts[2 * k + 2], bz = L.pts[2 * k + 3];
-      let dx = (bx - ax) * a.dir, dz = (bz - az) * a.dir;
-      const len = Math.hypot(dx, dz) || 1; dx /= len; dz /= len;
-      // keep to the right: offset perpendicular to the driving direction
-      const x = ax + (bx - ax) * t - dz * this.o.side, z = az + (bz - az) * t + dx * this.o.side;
-      if (Math.abs(x - cx) > R * 1.3 || Math.abs(z - cz) > R * 1.3) { a.line = -1; this.mesh.setMatrixAt(i, this._hidden); continue; }
-      this._p.set(x, this.heightAt(x, z), z);
-      this._q.setFromAxisAngle(this._up, Math.atan2(dx, dz)); // models face +z
-      this.mesh.setMatrixAt(i, this._m.compose(this._p, this._q, this._one));
+      // Each section lies between its front point and its back point on the line:
+      // section k starts k section lengths behind the front of the vehicle.
+      let far = false;
+      for (let k = 0; k < this.nSec; k++) {
+        const sf = a.s - a.dir * (k - 0.5) * len, sb = sf - a.dir * len;
+        const idx = i * this.nSec + k;
+        if (this.nSec > 1 && (sb < 0 || sb > total)) { this.mesh.setMatrixAt(idx, this._hidden); continue; } // not on the line yet
+        this.pointAt(L, sf, f); this.pointAt(L, sb, b);
+        let dx = f[0] - b[0], dz = f[1] - b[1];
+        const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
+        // keep to the right: offset perpendicular to the driving direction
+        const x = (f[0] + b[0]) / 2 - dz * this.o.side, z = (f[1] + b[1]) / 2 + dx * this.o.side;
+        if (k === 0 && (Math.abs(x - cx) > R * 1.3 || Math.abs(z - cz) > R * 1.3)) { far = true; break; }
+        // on the terrain, or on the bridge deck where the line has its height
+        // (a section with one end on the bridge and one on the bank: the average of both)
+        const yf = Number.isNaN(f[2]) ? this.heightAt(f[0], f[1]) : f[2];
+        const yb = Number.isNaN(b[2]) ? this.heightAt(b[0], b[1]) : b[2];
+        const y = (yf + yb) / 2;
+        this._p.set(x, y, z);
+        this._q.setFromAxisAngle(this._up, Math.atan2(dx, dz)); // models face +z
+        this.mesh.setMatrixAt(idx, this._m.compose(this._p, this._q, this._one));
+      }
+      if (far) { a.line = -1; this.hide(i); }
     }
     this.mesh.instanceMatrix.needsUpdate = true; // upload the new matrices to the GPU
   }
@@ -184,26 +232,53 @@ const CAR_ROADS = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiar
   'motorway_link', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link']);
 const WALK_ROADS = new Set(['pedestrian', 'footway', 'living_street', 'path', 'steps']);
 
+/**
+ * Read a lines file (roads.bin or transit.bin, same layout, see export_roads in
+ * tools/build_city.py) into lists of lines: pick(className) returns the list a
+ * line of that class goes into, or null to skip it.
+ * transit.bin also has one height per point after the points (the deck height
+ * on bridges, NaN on the ground): kept as line.ys when the line crosses a bridge.
+ */
+function readLines(buf, classes, pick) {
+  const head = new Uint32Array(buf, 0, 2);
+  const nLines = head[0], nPts = head[1];
+  const table = new Uint32Array(buf, 8, nLines * 4);
+  const pts = new Float32Array(buf, 8 + nLines * 16, nPts * 2);
+  const yOff = 8 + nLines * 16 + nPts * 8;
+  const ys = buf.byteLength >= yOff + nPts * 4 ? new Float32Array(buf, yOff, nPts) : null;
+  for (let l = 0; l < nLines; l++) {
+    const start = table[4 * l], count = table[4 * l + 1];
+    const list = pick(classes[table[4 * l + 2]]);
+    if (!list || count < 2) continue;
+    const p = pts.slice(2 * start, 2 * (start + count));
+    const cum = new Float32Array(count); // cumulative length at each point
+    for (let k = 1; k < count; k++) cum[k] = cum[k - 1] + Math.hypot(p[2 * k] - p[2 * k - 2], p[2 * k + 1] - p[2 * k - 1]);
+    let ly = null;
+    if (ys) for (let k = start; k < start + count; k++) if (!Number.isNaN(ys[k])) { ly = ys.slice(start, start + count); break; }
+    if (cum[count - 1] > 15) list.push({ pts: p, cum, ys: ly });
+  }
+}
+
 export class CityLife {
-  constructor(roadsBuf, meta, heightAt, isLake) {
+  /** transitBuf: transit.bin (tram and bus lines), or null for cities built without it */
+  constructor(roadsBuf, meta, heightAt, isLake, transitBuf = null) {
     this.group = new THREE.Group();
     this.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.1 });
     // read roads.bin into two lists of lines: streets for cars, footways for people
-    const head = new Uint32Array(roadsBuf, 0, 2);
-    const nLines = head[0], nPts = head[1];
-    const table = new Uint32Array(roadsBuf, 8, nLines * 4);
-    const pts = new Float32Array(roadsBuf, 8 + nLines * 16, nPts * 2);
-    const classes = meta.roadClasses || [];
     const carLines = [], walkLines = [];
-    for (let l = 0; l < nLines; l++) {
-      const name = classes[table[4 * l + 2]], start = table[4 * l], count = table[4 * l + 1];
-      const list = CAR_ROADS.has(name) ? carLines : WALK_ROADS.has(name) ? walkLines : null;
-      if (!list || count < 2) continue;
-      const p = pts.slice(2 * start, 2 * (start + count));
-      const cum = new Float32Array(count); // cumulative length at each point
-      for (let k = 1; k < count; k++) cum[k] = cum[k - 1] + Math.hypot(p[2 * k] - p[2 * k - 2], p[2 * k + 1] - p[2 * k - 1]);
-      if (cum[count - 1] > 15) list.push({ pts: p, cum });
-    }
+    readLines(roadsBuf, meta.roadClasses || [],
+      (name) => (CAR_ROADS.has(name) ? carLines : WALK_ROADS.has(name) ? walkLines : null));
+    // and transit.bin into tram lines and bus lines (trolleybuses look like buses)
+    const tramLines = [], busLines = [];
+    if (transitBuf) readLines(transitBuf, meta.transitClasses || [], (name) => (name === 'tram' ? tramLines : busLines));
+    this.trams = tramLines.length ? new LineMovers(tramLines, {
+      count: 12, radius: 2000, speed: [6, 11], side: 0, oneWay: true, sections: [4, 7.5],
+      colours: [meta.tramColour ?? 0x2f6db5], geometry: tramGeometry(),
+    }, heightAt, this.material) : null;
+    this.buses = busLines.length ? new LineMovers(busLines, {
+      count: 20, radius: 1500, speed: [6, 10], side: 1.6, oneWay: true, sections: [2, 6],
+      colours: [meta.busColour ?? 0xe8eef2], geometry: busGeometry(),
+    }, heightAt, this.material) : null;
     this.cars = carLines.length ? new LineMovers(carLines, {
       count: 70, radius: 1500, speed: [7, 14], side: 1.6, colours: CAR_COLOURS, geometry: carGeometry(),
     }, heightAt, this.material) : null;
@@ -211,17 +286,21 @@ export class CityLife {
       count: 45, radius: 350, speed: [1.0, 1.6], side: 0.6, colours: CLOTHES, geometry: personGeometry(),
     }, heightAt, this.material) : null;
     this.boats = meta.lakeLevel !== null ? new Boats(24, meta, isLake, this.material) : null;
-    for (const m of [this.cars, this.people, this.boats]) if (m) this.group.add(m.mesh);
+    for (const m of this.all()) this.group.add(m.mesh);
   }
+
+  all() { return [this.cars, this.trams, this.buses, this.people, this.boats].filter(Boolean); }
 
   update(dt, camera) {
     if (this.cars) this.cars.update(dt, camera);
+    if (this.trams) this.trams.update(dt, camera);
+    if (this.buses) this.buses.update(dt, camera);
     if (this.people) this.people.update(dt, camera);
     if (this.boats) this.boats.update(dt);
   }
 
   dispose() {
-    for (const m of [this.cars, this.people, this.boats]) if (m) { m.mesh.geometry.dispose(); m.mesh.dispose(); }
+    for (const m of this.all()) { m.mesh.geometry.dispose(); m.mesh.dispose(); }
     this.material.dispose();
   }
 }

@@ -689,6 +689,76 @@ def estimate_levels(btype, area, dist_core, rng):
 # Returns: verts = array of (x, y) points, tris = array of index triples
 # (each row says "triangle made of points 3, 7 and 8").
 # ---------------------------------------------------------------------------
+# ---- basins ------------------------------------------------------------------------
+# Small ponds and fountain pools (e.g. on the Esplanade de Montbenon) on the 4 m
+# water grid came out as angular patches, all "shore" foam, sunk 2 m into the
+# ground. They are drawn on their own instead: the exact outline, a calm water
+# surface at ground level and a stone rim around it.
+BASIN_MAX = 3000.0  # m2: bigger water areas stay on the water grid
+BASIN_SLOPE = 2.5   # m: a pond whose outline rises more than this (a hillside) stays too
+
+
+def find_basins(city, water, dem):
+    """The water polygons drawn as basins: small, on fairly level ground, and not
+    touching any other water (so no piece of a river or lake)."""
+    small = [p for p in water if 4 < p.area < BASIN_MAX]
+    if not small:
+        return []
+    tree = shapely.STRtree(water)
+    inner = city.rect.buffer(-5)
+    out = []
+    for p in small:
+        if not inner.contains(p) or len(tree.query(p.buffer(3.0), predicate="intersects")) > 1:
+            continue
+        ext = np.array(p.exterior.coords)
+        h = city.sample(dem, ext[:, 0], ext[:, 1])
+        if np.ptp(h) <= BASIN_SLOPE:
+            out.append(p)
+    return out
+
+
+def basin_meshes(city, basins, dem):
+    """Water surface (rows for water.bin: x, y, z, shore, flowX, flowZ + indices)
+    and stone rim (bridges.json layout: v, i, c) for every basin."""
+    WV, WI, V, I, C = [], [], [], [], []
+    stone = (184, 175, 162)
+
+    def quad(a, b, c, d):
+        base = len(V)
+        V.extend([a, b, c, d])
+        C.extend([stone] * 4)
+        I.extend([base, base + 1, base + 2, base, base + 2, base + 3])
+
+    for p in basins:
+        p = orient(p.simplify(0.2), 1.0)
+        ext = np.array(p.exterior.coords)
+        g = city.sample(dem, ext[:, 0], ext[:, 1])
+        level = float(g.max()) + 0.1       # water surface
+        top = level + 0.25                 # top of the rim
+        bottom = float(g.min()) - 0.6      # the outer rim wall goes into the ground
+        inner = p.buffer(-0.35, join_style="mitre")
+        inner = max(flat_polys(inner), key=lambda q: q.area) if not inner.is_empty else p
+        # water surface: shore 0.5 = calm, no foam (see web/src/world/water.js)
+        vv, tt = triangulate(inner)
+        base = len(WV)
+        WV.extend([(x, level, -y, 0.5, 0.0, 0.0) for x, y in vv])
+        WI.extend((tt + base).ravel().tolist())
+        # rim top: the ring between the outline and the water
+        for q in flat_polys(p.difference(inner)):
+            rv, rt = triangulate(q)
+            b0 = len(V)
+            V.extend([(x, top, -y) for x, y in rv])
+            C.extend([stone] * len(rv))
+            I.extend([int(k) + b0 for t in rt for k in (t[0], t[2], t[1])])  # CCW in map coords -> facing up
+        # outer wall (down into the ground) and inner wall (down into the water)
+        for ring, y0 in [(p.exterior, bottom)] + [(r, level - 0.4) for r in [inner.exterior]]:
+            c = np.array(ring.coords)
+            for k in range(len(c) - 1):
+                (x0, z0), (x1, z1) = (c[k, 0], -c[k, 1]), (c[k + 1, 0], -c[k + 1, 1])
+                quad((x0, y0, z0), (x1, y0, z1), (x1, top, z1), (x0, top, z0))
+    return WV, WI, {"v": [round(float(a), 2) for q in V for a in q], "i": I, "c": [int(a) for q in C for a in q]}
+
+
 def triangulate(poly):
     """Constrained triangulation; returns (verts Nx2, tris Mx3) with CCW triangles."""
     tri = shapely.constrained_delaunay_triangles(poly)
@@ -1354,7 +1424,10 @@ def build_buildings(city, data, dem, records=None, water=None):
             elif btype in CHURCH_TYPES or shape in ("pyramidal", "dome"):
                 rc = rng.choice(SLATE + TERRACOTTA[:2])
             else:
-                rc = rng.choice(SLATE) if rng.random() < 0.1 else rng.choice(TERRACOTTA)
+                # Slate on a few houses. Not on big buildings: in swissBUILDINGS3D a whole
+                # block of the old town can be ONE building, and one grey block between
+                # red ones looks wrong (Rue Mercerie in Lausanne).
+                rc = rng.choice(SLATE) if rng.random() < 0.1 and area < 400 else rng.choice(TERRACOTTA)
         # Detail triangles -> browser coordinates + a real colour for each key.
         brick = 0x8C5A48 if rng2.random() < 0.5 else darken(wc, 0.82)
         key_colour = {"wall": wc, "soffit": darken(wc, 0.72), "roof": rc, "glass": 0x3A424C,
@@ -1375,6 +1448,11 @@ def build_buildings(city, data, dem, records=None, water=None):
             "style": facade_style(btype, shape, levels, rng2, r["poly"]),  # original outline: the simplified one loses the roundness of small silos
             "det": [dv, dc],  # detail triangles: 9 coordinates each, one colour each
             "uid": r.get("uid"),  # swissBUILDINGS3D building id (None for OSM buildings)
+            # colours for the real roof pieces near the camera (see write_detail_chunks):
+            # pitched pieces get tiles, flat pieces (terraces, mansard tops) a flat-roof
+            # colour; one colour from OSM is used for every piece
+            "rc_pitched": rc if (t.get("roof:colour") or shape != "flat") else rng2.choice(TERRACOTTA),
+            "rc_flat": rc if (t.get("roof:colour") or shape == "flat") else rng2.choice(FLATROOF),
         })
         footprints.append((poly, top + rh))
     for sid, poly in ships:
@@ -1443,6 +1521,7 @@ def make_ship(city, outline, sid, dem, water):
 # Colours (R, G, B) used to paint each kind of ground in ground.jpg.
 GROUND_COL = {
     "base": (122, 148, 78), "residential": (160, 158, 128), "urban": (170, 164, 152), "farm": (136, 152, 84),
+    "field": (136, 152, 84),  # (each field gets its own crop colour, see FIELD_CROPS)
     "vineyard": (139, 143, 84), "meadow": (118, 150, 74), "grass": (116, 152, 70), "park": (112, 146, 68),
     "pitch": (98, 148, 70), "sport": (156, 146, 124), "cemetery": (116, 138, 82), "forest": (70, 96, 48),
     "scrub": (100, 118, 66), "sand": (214, 198, 156), "rock": (150, 146, 136), "parking": (128, 126, 122),
@@ -1450,13 +1529,13 @@ GROUND_COL = {
 }
 # Detail weights (grass, paving, forest floor) per class, 0-255, for ground_detail.jpg.
 DETAIL_W = {
-    "base": (150, 0, 0), "residential": (120, 40, 0), "urban": (30, 150, 0), "farm": (200, 0, 0),
+    "base": (150, 0, 0), "residential": (120, 40, 0), "urban": (30, 150, 0), "farm": (200, 0, 0), "field": (200, 0, 0),
     "vineyard": (150, 0, 40), "meadow": (230, 0, 0), "grass": (255, 0, 0), "park": (255, 0, 0),
     "pitch": (255, 0, 0), "sport": (60, 130, 0), "cemetery": (200, 30, 0), "forest": (0, 0, 255),
     "scrub": (90, 0, 170), "parking": (0, 255, 0), "plaza": (0, 255, 0),
 }
 # Painting order: later classes are painted ON TOP of earlier ones (water last).
-GROUND_ORDER = ["residential", "urban", "farm", "vineyard", "meadow", "grass", "park", "cemetery", "pitch",
+GROUND_ORDER = ["residential", "urban", "farm", "field", "vineyard", "meadow", "grass", "park", "cemetery", "pitch",
                 "sport", "scrub", "forest", "sand", "rock", "parking", "plaza", "water"]
 # highway type: (width in metres, colour)
 ROADS = {
@@ -1497,7 +1576,9 @@ def ground_class(t):
         return "sport"
     if lu in ("grass", "meadow", "village_green", "recreation_ground", "greenfield", "flowerbed", "plant_nursery"):
         return "grass"
-    if lu in ("farmland", "orchard", "farmyard", "allotments"):
+    if lu == "farmland":
+        return "field"
+    if lu in ("orchard", "farmyard", "allotments"):
         return "farm"
     if lu == "vineyard":
         return "vineyard"
@@ -1526,6 +1607,56 @@ def is_bridge(t):
 def is_hidden(t):
     return t.get("tunnel", "no") not in ("no",) or t.get("covered") == "yes" or t.get("location") == "underground" \
         or (parse_num(t.get("layer")) or 0) < 0
+
+
+# Fields seen from the air are a patchwork: each one has its own crop (ripe
+# wheat, young green crop, freshly ploughed soil...) and shows stripes left by
+# the tractor. FIELD_CROPS: (colour, how often it is chosen).
+FIELD_CROPS = [
+    ((128, 152, 76), 4),   # young green crop
+    ((104, 134, 62), 3),   # dark green (maize, potatoes)
+    ((150, 160, 88), 2),   # light green
+    ((186, 168, 104), 2),  # ripe wheat
+    ((200, 186, 132), 1),  # pale stubble
+    ((132, 108, 80), 1),   # ploughed soil
+]
+
+
+def paint_field(img, p, P, px, city):
+    """Paint one field (polygon p, local metres) into the ground image: its own
+    crop colour, with stripes along its longest side. P converts metres to
+    pixels. The crop is chosen from the field's position, so every build of
+    the city gives the same patchwork."""
+    rng = random.Random(f"{p.centroid.x:.0f},{p.centroid.y:.0f}")
+    col = np.array(rng.choices([c for c, _ in FIELD_CROPS], weights=[w for _, w in FIELD_CROPS])[0], np.float32)
+    col *= rng.uniform(0.95, 1.05)  # no two fields exactly alike
+    # stripe direction: along the longest side of the field
+    r = np.array(p.minimum_rotated_rectangle.exterior.coords)
+    e = max([r[1] - r[0], r[2] - r[1]], key=lambda v: np.hypot(*v))
+    d = e / max(np.hypot(*e), 1e-9)
+    period = rng.uniform(8.0, 14.0)  # metres between two tractor tracks
+    # the field's pixel rectangle
+    pts = np.array(P(p.exterior.coords))
+    i0, j0 = np.floor(pts.min(axis=0)).astype(int)
+    i1, j1 = np.ceil(pts.max(axis=0)).astype(int) + 1
+    i0, j0 = max(i0, 0), max(j0, 0)
+    i1, j1 = min(i1, img.width), min(j1, img.height)
+    if i1 - i0 < 2 or j1 - j0 < 2:
+        return
+    # metres of every pixel centre, then the distance across the stripes
+    xs = city.xmin + (np.arange(i0, i1) + 0.5) * px
+    ys = city.ymax - (np.arange(j0, j1) + 0.5) * px
+    X, Y = np.meshgrid(xs, ys)
+    across = X * -d[1] + Y * d[0]
+    shade = 1 + 0.06 * np.sign(np.sin(across * 2 * np.pi / period))  # light / dark bands
+    patch = Image.fromarray(np.clip(col * shade[..., None], 0, 255).astype(np.uint8))
+    # paste through this field's own outline (holes stay as they are)
+    m = Image.new("L", (i1 - i0, j1 - j0), 0)
+    md = ImageDraw.Draw(m)
+    md.polygon([(x - i0, y - j0) for x, y in pts], fill=255)
+    for h in p.interiors:
+        md.polygon([(x - i0, y - j0) for x, y in P(h.coords)], fill=0)
+    img.paste(patch, (i0, j0), m)
 
 
 # ---------------------------------------------------------------------------
@@ -1567,6 +1698,9 @@ def render_ground(city, env, footprints, classes):
         # paste a solid colour through the mask = fill all polygons of this class
         img.paste(GROUND_COL[cls], (0, 0), mask)
         detail.paste(DETAIL_W.get(cls, (0, 0, 0)), (0, 0), mask)
+        if cls == "field":
+            for p in polys:
+                paint_field(img, p, P, px, city)
         if cls in ("water", "parking", "plaza", "sport", "pitch"):
             blocked.paste(255, (0, 0), mask)
     # Keep a copy WITHOUT roads ("base"): near the camera the browser draws sharp
@@ -1680,6 +1814,244 @@ def export_roads(city, env, out):
              + np.column_stack([pts[:, 0], -pts[:, 1]]).astype("<f4").tobytes())  # client z = -north
     log(f"  roads: {len(lines)} lines, {len(pts)} points, {len(names)} classes")
     return names
+
+
+# ---- tram and bus lines -----------------------------------------------------------
+# OSM describes each tram or bus line as a "route" relation: the list of ways it
+# runs along, in the order of travel (usually one relation per direction). We
+# chain those ways into continuous lines, so a tram can follow its whole route
+# instead of stopping at the end of every street segment.
+# Written in the roads.bin layout (see export_roads) as transit.bin.gz, with the
+# classes TRANSIT_CLASSES; web/src/world/movers.js drives trams and buses on them.
+# Unlike roads.bin, the lines also cross bridges. The terrain there is the river
+# bed, so after the points comes one float32 height per point: the height of the
+# deck drawn by build_bridges on bridges, NaN elsewhere (= on the terrain).
+TRANSIT_CLASSES = ["tram", "bus", "trolleybus"]
+
+
+def chain_ways(pieces, tol=25.0):
+    """Join ways (arrays of points, in route order) end to start into longer lines.
+    A way is reversed if it was drawn the other way round. Small gaps (< tol m,
+    e.g. a way missing at a junction) are bridged with a straight piece; at a
+    bigger gap a new line starts. Returns a list of lines.
+    Only the first two columns (x, y) are positions; further columns are carried along."""
+    def d(a, b):
+        return np.hypot(a[0] - b[0], a[1] - b[1])
+
+    def gap(p, c):  # distance from point p to the nearer end of way c
+        return min(d(c[0], p), d(c[-1], p))
+
+    lines, cur, single = [], None, False
+    for c in pieces:
+        if cur is None:
+            cur, single = c, True
+            continue
+        # a line made of one way so far may be the wrong way round: turn it if
+        # its START is nearer to the next way than its end
+        if single and gap(cur[0], c) < gap(cur[-1], c):
+            cur = cur[::-1]
+        single = False
+        end = cur[-1]
+        if gap(end, c) < tol:
+            if d(c[-1], end) < d(c[0], end):
+                c = c[::-1]
+            cur = np.vstack([cur, c[1:] if d(c[0], end) < 0.5 else c])
+        else:  # a big gap: start a new line
+            lines.append(cur)
+            cur, single = c, True
+    if cur is not None:
+        lines.append(cur)
+    return lines
+
+
+def bridge_heights(c, dem, city):
+    """Heights for a line c (columns x, y, on-bridge flag): every run of bridge
+    points gets a straight slope between the terrain just before and just after
+    it (the banks), 0.35 m up like the decks. NaN for the points on the ground."""
+    y = np.full(len(c), np.nan)
+    flag = c[:, 2] > 0
+    if not flag.any():
+        return y
+    s = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(c[:, :2], axis=0).T))])
+    g = city.sample(dem, c[:, 0], c[:, 1])
+    i = 0
+    while i < len(c):
+        if not flag[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(c) and flag[j + 1]:
+            j += 1
+        a, b = max(i - 1, 0), min(j + 1, len(c) - 1)  # the bank points around the bridge
+        t = (s[i:j + 1] - s[a]) / max(s[b] - s[a], 1e-6)
+        y[i:j + 1] = g[a] + (g[b] - g[a]) * t + 0.35
+        i = j + 1
+    return y
+
+
+def deck_heights(bridges, xy):
+    """Height of the bridge deck (build_bridges' mesh) under each point xy
+    (local metres), NaN where there is no deck. The deck tops are the mesh's
+    upward-facing triangles; the height inside one is interpolated from its corners."""
+    out = np.full(len(xy), np.nan)
+    v = np.array(bridges["v"], dtype=np.float64).reshape(-1, 3)
+    if not len(v) or not len(xy):
+        return out
+    tri = v[np.array(bridges["i"]).reshape(-1, 3)]  # (n, 3 corners, xyz) in client coords
+    nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    up = np.abs(nrm[:, 1]) > 0.8 * np.linalg.norm(nrm, axis=1)  # (nearly) horizontal faces
+    tops = tri[up & (tri[:, :, 1].max(axis=1) - tri[:, :, 1].min(axis=1) < 5)]
+    if not len(tops):
+        return out
+    # triangles in local metres (x, north = -z)
+    polys = [Polygon([(t[k, 0], -t[k, 2]) for k in range(3)]) for t in tops]
+    ok = [p.area > 0.01 for p in polys]
+    tops = tops[ok]
+    polys = [p for p, o in zip(polys, ok) if o]
+    tree = shapely.STRtree(polys)
+    ip, it = tree.query(shapely.points(xy), predicate="intersects")
+    for i, k in zip(ip, it):
+        t = tops[k]
+        (x1, y1), (x2, y2), (x3, y3) = [(t[j, 0], -t[j, 2]) for j in range(3)]
+        det = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3)
+        a = ((y2 - y3) * (xy[i, 0] - x3) + (x3 - x2) * (xy[i, 1] - y3)) / det
+        b = ((y3 - y1) * (xy[i, 0] - x3) + (x1 - x3) * (xy[i, 1] - y3)) / det
+        h = a * t[0, 1] + b * t[1, 1] + (1 - a - b) * t[2, 1]
+        out[i] = h if np.isnan(out[i]) else max(out[i], h)  # bridge over a bridge: the upper one
+    return out
+
+
+def export_transit(city, env, dem, bridges, out):
+    # tags of the ways (members carry no tags): to leave out tunnels
+    way_tags = {el["id"]: el.get("tags", {}) for el in env["elements"] if el["type"] == "way"}
+    lines = []  # (class index, points)
+    has_route = set()
+    for el in env["elements"]:
+        t = el.get("tags", {})
+        if el["type"] != "relation" or t.get("type") != "route" or t.get("route") not in TRANSIT_CLASSES:
+            continue
+        k = TRANSIT_CLASSES.index(t["route"])
+        pieces = []
+        for m in el.get("members", []):
+            role = m.get("role") or ""
+            if m.get("type") != "way" or not m.get("geometry") or role.startswith(("platform", "stop")):
+                continue
+            wt = way_tags.get(m["ref"], {})
+            # older relations list the platforms (small areas at the stops) with
+            # no role: keep only the roads and rails the vehicle drives on
+            if wt and (("highway" not in wt and "railway" not in wt) or wt.get("public_transport") == "platform"
+                       or wt.get("highway") == "platform" or wt.get("railway") == "platform"):
+                continue
+            if is_hidden(wt):
+                pieces.append(None)  # a tunnel: the line breaks here
+                continue
+            c = coords_of(m["geometry"], city)
+            if c is not None and len(c) >= 2:
+                pieces.append(np.column_stack([c, np.full(len(c), float(is_bridge(wt)))]))
+        # split at the tunnels, then chain each run of ways
+        run = []
+        for p in pieces + [None]:
+            if p is not None:
+                run.append(p)
+                continue
+            for c in chain_ways(run):
+                inside = (c[:, 0] > city.xmin) & (c[:, 0] < city.xmax) & (c[:, 1] > city.ymin) & (c[:, 1] < city.ymax)
+                if inside.any() and LineString(c[:, :2]).length >= 50:
+                    lines.append((k, c))
+                    has_route.add(k)
+            run = []
+    # Trams without route relations in OSM: drive along the tram tracks instead.
+    if 0 not in has_route:
+        for el in env["elements"]:
+            t = el.get("tags", {})
+            if el["type"] == "way" and t.get("railway") == "tram" and not is_hidden(t):
+                c = el_line(el, city)
+                if c is not None and LineString(c).length >= 50:
+                    lines.append((0, np.column_stack([c, np.full(len(c), float(is_bridge(t)))])))
+    table, start = [], 0
+    for k, c in lines:
+        table.append((start, len(c), k, 0))
+        start += len(c)
+    pts = np.concatenate([c for _, c in lines]) if lines else np.zeros((0, 3))
+    # on bridges: the height of the drawn deck; where a bridge way has no deck
+    # under it (a gap in the mesh), a straight slope between the banks
+    ys = np.concatenate([bridge_heights(c, dem, city) for _, c in lines]) if lines else np.zeros(0)
+    on = np.isfinite(ys)
+    if on.any():
+        dh = deck_heights(bridges, pts[on, :2])
+        ys[np.flatnonzero(on)[np.isfinite(dh)]] = dh[np.isfinite(dh)]
+    write_gz(out / "transit.bin.gz",
+             struct.pack("<II", len(lines), len(pts))
+             + np.array(table, dtype="<u4").reshape(-1, 4).tobytes()
+             + np.column_stack([pts[:, 0], -pts[:, 1]]).astype("<f4").tobytes()  # client z = -north
+             + ys.astype("<f4").tobytes())
+    counts = {name: sum(1 for k, _ in lines if k == i) for i, name in enumerate(TRANSIT_CLASSES)}
+    log("  transit lines: " + ", ".join(f"{n} {v}" for n, v in counts.items()))
+    return bool(lines)
+
+
+# ---- vineyards --------------------------------------------------------------------
+# The browser plants rows of vines on the vineyards (web/src/world/vines.js). Here
+# we only prepare the areas and the direction of the rows:
+#   - on steep slopes (> 25 deg, e.g. the terraces of Lavaux) rows follow the
+#     contour lines, along the terrace walls,
+#   - on gentler slopes (most of the Valais) they run straight down the slope,
+#   - on flat ground, along the longest side of the field.
+# Buildings and roads are cut out, so no vines grow through a shed or a path.
+VINE_STEEP = 25.0  # degrees
+
+
+def export_vineyards(city, env, classes, footprints, dem, out):
+    vys = classes.get("vineyard", [])
+    if not vys:
+        write_gz(out / "vineyards.json.gz", b"[]")
+        return 0
+    # obstacles: building footprints (1 m clearance) and roads/paths (their width + 1 m)
+    obst = [p.buffer(1.0) for p, _ in footprints]
+    for el in env["elements"]:
+        t = el.get("tags", {})
+        if el["type"] == "way" and t.get("highway") in ROADS and t.get("area") != "yes" and not is_hidden(t):
+            c = el_line(el, city)
+            if c is not None:
+                obst.append(LineString(c).buffer(ROADS[t["highway"]][0] / 2 + 1.0))
+    tree = shapely.STRtree(obst) if obst else None
+    out_polys = []
+    for vy in vys:
+        if tree is not None:
+            hits = tree.query(vy, predicate="intersects")
+            if len(hits):
+                vy = vy.difference(shapely.union_all([obst[i] for i in hits]))
+        for p in flat_polys(vy):
+            if p.area < 30:
+                continue
+            # average slope over the polygon: terrain heights 2 m east/west and north/south
+            x0, y0, x1, y1 = p.bounds
+            gx, gy = np.meshgrid(np.arange(x0, x1, 6.0), np.arange(y0, y1, 6.0))
+            gx, gy = gx.ravel(), gy.ravel()
+            ins = shapely.contains_xy(p, gx, gy)
+            if not ins.any():
+                gx, gy = np.array([p.representative_point().x]), np.array([p.representative_point().y])
+            else:
+                gx, gy = gx[ins], gy[ins]
+            dx = (city.sample(dem, gx + 2, gy) - city.sample(dem, gx - 2, gy)) / 4
+            dy = (city.sample(dem, gx, gy + 2) - city.sample(dem, gx, gy - 2)) / 4
+            g = np.array([float(np.mean(dx)), float(np.mean(dy))])  # uphill direction, rise per metre
+            slope = math.degrees(math.atan(np.hypot(*g)))
+            if np.hypot(*g) > 0.03:
+                d = g / np.hypot(*g)
+                if slope > VINE_STEEP:
+                    d = np.array([-d[1], d[0]])  # along the contour lines
+            else:
+                r = np.array(p.minimum_rotated_rectangle.exterior.coords)
+                e = [r[1] - r[0], r[2] - r[1]]
+                d = max(e, key=lambda v: np.hypot(*v))
+                d = d / max(np.hypot(*d), 1e-9)
+            rings = [np.round(np.column_stack([np.array(q.coords)[:-1, 0], -np.array(q.coords)[:-1, 1]]).ravel(), 2).tolist()
+                     for q in [p.exterior, *p.interiors]]
+            out_polys.append({"rings": rings, "dir": [round(float(d[0]), 4), round(float(-d[1]), 4)]})  # client z = -north
+    write_gz(out / "vineyards.json.gz", json.dumps(out_polys, separators=(",", ":")).encode())
+    log(f"  vineyards: {len(out_polys)} areas, {sum(Polygon(np.array(v['rings'][0]).reshape(-1, 2)).area for v in out_polys) / 1e4:.1f} ha")
+    return len(out_polys)
 
 
 # ---- trees ----------------------------------------------------------------------
@@ -2148,6 +2520,7 @@ out geom;"""
  way["place"="square"];way["area:highway"];
  way["waterway"~"^(river|canal|stream)$"];
  way["man_made"="bridge"];relation["man_made"="bridge"];
+ relation["type"="route"]["route"~"^(tram|bus|trolleybus)$"];
  node["natural"="tree"];);
 out geom;"""
     q_lab = f"""[out:json][timeout:180][bbox:{bb}];
@@ -2204,14 +2577,19 @@ out center tags;"""
         if t.get("place") == "square" or "area:highway" in t or (t.get("highway") == "pedestrian" and t.get("area") == "yes"):
             covers += el_polygons(el, city)
 
+    # small ponds and pools: drawn as basins, not on the water grid (see find_basins)
+    basins = find_basins(city, classes.get("water", []), dem)
+    bset = {id(p) for p in basins}
+    grid_water = [p for p in classes.get("water", []) if id(p) not in bset]
+
     def draw_water(ss):
         # Draw the water into an image with ss x ss pixels per grid cell.
         im = Image.new("L", (city.cols * ss, city.rows * ss), 0)
         dr = ImageDraw.Draw(im)
         px = lambda coords: [(u * ss, v * ss) for u, v in city.grid_px(coords)]
-        for p in classes.get("water", []):
+        for p in grid_water:
             dr.polygon(px(p.exterior.coords), fill=255)
-        for p in classes.get("water", []):
+        for p in grid_water:
             for h in p.interiors:
                 dr.polygon(px(h.coords), fill=0)
         for p in covers:
@@ -2291,12 +2669,17 @@ out center tags;"""
     d = vid[s::s, s::s] if s > 1 else vid[1:, 1:]
     ok = (a >= 0) & (b >= 0) & (c >= 0) & (d >= 0)
     widx = np.column_stack([a[ok], b[ok], c[ok], c[ok], b[ok], d[ok]]).ravel().astype("<u4")
+    # + the basins (their own outline, their own level)
+    bwv, bwi, basin_rims = basin_meshes(city, basins, dem)
+    if bwv:
+        widx = np.concatenate([widx, (np.array(bwi, dtype=np.int64) + len(wverts)).astype("<u4")])
+        wverts = np.vstack([wverts, np.array(bwv, dtype=np.float32)])
     # Binary file layout (little-endian): [number of vertices, number of indices]
     # as 2 uint32, then 6 float32 per vertex (x, y, z, shore, flowX, flowZ), then
     # the uint32 triangle indices. The browser reads this with typed arrays.
     write_gz(out / "water.bin.gz", struct.pack("<II", len(wverts), len(widx))
              + wverts.astype("<f4").tobytes() + widx.tobytes())
-    log(f"  water: {wmask.sum()} cells, mesh {len(wverts)} verts, lake level {lake_level}")
+    log(f"  water: {wmask.sum()} cells, mesh {len(wverts)} verts, lake level {lake_level}, {len(basins)} basins")
 
     log("- buildings (swissBUILDINGS3D)")
     # Real 3D buildings from swisstopo (tools/sb3d.py): every building becomes
@@ -2317,7 +2700,8 @@ out center tags;"""
     for bl in blds:
         if bl.get("uid"):
             bl["det"] = [[], []]  # no invented dormers/chimneys: the real ones are in the detailed meshes
-    info = {bl["uid"]: {"wc": bl["wc"], "rc": bl["rc"], "style": bl["style"], "base": bl["b"]}
+    info = {bl["uid"]: {"wc": bl["wc"], "rc": bl["rc"], "rc_pitched": bl["rc_pitched"], "rc_flat": bl["rc_flat"],
+                        "style": bl["style"], "base": bl["b"]}
             for bl in blds if bl.get("uid")}
     # Landmarks: buildings a box would show as a big wrong block (Valère in Sion,
     # a castle on its hill). Their real shape is shown at every distance instead.
@@ -2365,6 +2749,13 @@ out center tags;"""
 
     log("- roads (vector lines, drawn sharply near the camera by the browser)")
     road_classes = export_roads(city, osm_e, out)
+    bridges = build_bridges(city, osm_e, dem, wmask)  # (also written below: bridges.json.gz)
+    # the stone rims of the basins go into the same mesh
+    n0 = len(bridges["v"]) // 3
+    bridges = {"v": bridges["v"] + basin_rims["v"], "i": bridges["i"] + [k + n0 for k in basin_rims["i"]],
+               "c": bridges["c"] + basin_rims["c"]}
+    has_transit = export_transit(city, osm_e, terrain, bridges, out)
+    n_vineyards = export_vineyards(city, osm_e, classes, footprints, terrain, out)
 
     log("- trees")
     trees = build_trees(city, osm_e, classes, blocked, gpx, terrain)
@@ -2379,7 +2770,7 @@ out center tags;"""
     log(f"  trees: {len(trees)}")
 
     log("- bridges")
-    write_gz(out / "bridges.json.gz", json.dumps(build_bridges(city, osm_e, dem, wmask), separators=(",", ":")))
+    write_gz(out / "bridges.json.gz", json.dumps(bridges, separators=(",", ":")))
 
     log("- labels")
     labels = build_labels(city, osm_l, surface)
@@ -2442,6 +2833,10 @@ out center tags;"""
         "lakeLevel": lake_level,
         "fountains": fountains,
         "roadClasses": road_classes,
+        # transit.bin.gz (tram and bus lines) and vineyards.json.gz exist; optional city colours
+        "transit": has_transit, "transitClasses": TRANSIT_CLASSES,
+        "tramColour": cfg.get("tramColour"), "busColour": cfg.get("busColour"),
+        "vineyards": n_vineyards,
         "detailChunks": detail_index,  # [cx, cz, triangles] of the chunks with b3d/<cx>_<cz>.bin.gz files
         "landmarkChunks": landmark_index,  # the same for b3d/L<cx>_<cz>.bin.gz: always shown
         "start": {"pos": [float(cx_), cam_y, float(-cy_)], "target": [float(tx_), tgt_y, float(-ty_)]},

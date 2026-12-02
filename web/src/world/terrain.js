@@ -11,16 +11,24 @@ import * as THREE from 'three';
 //            (roads.js swaps in the road-free ground here, groundDetailPart adds detail)
 //   after  - runs at the very end (roads.js paints the sharp roads on top here)
 // The order of the parts in the array is the order their code runs.
+// uPatch: the square where the fine terrain patch is drawn (x0, z0, x1, z1, see
+// buildTerrain). The coarse mesh (attribute aFine = 0) leaves that square out.
+const uPatch = { value: new THREE.Vector4(0, 0, 0, 0) };
+
 function patchDetail(mat, noise, scale, parts = []) {
   mat.onBeforeCompile = (s) => {
     s.uniforms.uNoise = { value: noise };
+    s.uniforms.uPatch = uPatch;
     for (const p of parts) Object.assign(s.uniforms, p.uniforms); // shared objects: later .value changes reach the shader
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWP;')
-      .replace('#include <project_vertex>', '#include <project_vertex>\nvWP = (modelMatrix * vec4(transformed,1.0)).xyz;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWP; attribute float aFine; varying float vFine;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvWP = (modelMatrix * vec4(transformed,1.0)).xyz; vFine = aFine;');
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWP; uniform sampler2D uNoise;\n'
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWP; uniform sampler2D uNoise; varying float vFine; uniform vec4 uPatch;\n'
         + parts.map((p) => p.header || '').join('\n'))
+      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+        // coarse terrain under the fine patch: not drawn
+        ${scale === 1 ? 'if (vFine < 0.5 && vWP.x > uPatch.x && vWP.x < uPatch.z && vWP.z > uPatch.y && vWP.z < uPatch.w) discard;' : ''}`)
       .replace('#include <map_fragment>', `#include <map_fragment>
         ${parts.map((p) => p.before || '').join('\n')}
         float d1 = texture2D(uNoise, vWP.xz / ${(7 * scale).toFixed(1)}).r;
@@ -71,6 +79,17 @@ export function groundDetailPart(weightsTex, tex) {
 // The terrain is a big grid of vertices: one per height-field cell (or every
 // `step` cells for big cities, to stay around 1100 x 1100 vertices max).
 // Each square of 4 vertices becomes 2 triangles.
+//
+// Big cities (step > 1: Lausanne, Zurich, Geneva... 12 m triangles) also get a
+// FINE PATCH: the full 4 m grid on a square of PATCH cells around the camera,
+// moved along as you fly. Without it, where a road runs through a cutting the
+// 12 m triangles reach from the road up to the top of the bank, and the road
+// painted on them climbs the slope in teeth. The coarse mesh is not drawn
+// inside the patch (shader above); the patch's border follows the coarse mesh
+// exactly, so no crack shows.
+const PATCH = 320;      // cells (1280 m); a multiple of every step used
+const PATCH_MOVE = 160; // m: re-centre the patch when the camera is this far from its centre
+
 export function buildTerrain(meta, hf, groundTex, noise) {
   const { cols, rows, res, x0, z0 } = hf;
   const step = Math.max(1, Math.ceil(Math.max(cols, rows) / 1100));
@@ -93,6 +112,7 @@ export function buildTerrain(meta, hf, groundTex, noise) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  g.setAttribute('aFine', new THREE.BufferAttribute(new Float32Array(nc * nr), 1)); // 0: coarse
   g.setIndex(new THREE.BufferAttribute(idx, 1));
   g.computeVertexNormals();
   // computeVertexNormals (above): which way each vertex faces, needed for lighting
@@ -132,7 +152,60 @@ export function buildTerrain(meta, hf, groundTex, noise) {
   sg.computeVertexNormals();
   const skirt = new THREE.Mesh(sg, new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1, side: THREE.DoubleSide, color: 0x9a9a9a }));
   skirt.matrixAutoUpdate = false;
-  return { mesh, skirt, heightAt: makeMeshHeight(hf, step, nc, nr) };
+
+  const coarseAt = makeMeshHeight(hf, step, nc, nr);
+  uPatch.value.set(0, 0, 0, 0);
+  if (step === 1) return { mesh, skirt, fine: null, update() {}, heightAt: coarseAt };
+  const fine = finePatch(hf, step, nc, nr, coarseAt, R, mat);
+  // Near the camera the fine patch is drawn: things standing on the ground use
+  // the 4 m grid. Far away they may be up to a metre off the coarse mesh: invisible from there.
+  return { mesh, skirt, fine: fine.mesh, update: fine.update, heightAt: makeMeshHeight(hf, 1, hf.cols, hf.rows) };
+}
+
+/** The fine 4 m terrain patch around the camera (see PATCH above). */
+function finePatch(hf, step, nc, nr, coarseAt, R, mat) {
+  const n = PATCH + 1, W = R.x1 - R.x0, H = R.z1 - R.z0;
+  const pos = new Float32Array(n * n * 3), uv = new Float32Array(n * n * 2), fineA = new Float32Array(n * n).fill(1);
+  const idx = new Uint32Array(PATCH * PATCH * 6);
+  let o = 0;
+  for (let i = 0; i < PATCH; i++) for (let j = 0; j < PATCH; j++) {
+    const a = i * n + j, b = a + n, c = a + 1, d = b + 1; // the same 2 triangles per square as the coarse mesh
+    idx[o++] = a; idx[o++] = b; idx[o++] = c; idx[o++] = c; idx[o++] = b; idx[o++] = d;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  g.setAttribute('aFine', new THREE.BufferAttribute(fineA, 1));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  const mesh = new THREE.Mesh(g, mat); // the same material: roads, ground detail and shadows apply
+  mesh.receiveShadow = true;
+  mesh.matrixAutoUpdate = false;
+  mesh.visible = false;
+  let ci = -1, cj = -1; // first cell of the patch: a multiple of step, so its border runs along coarse vertices
+  const update = (camera) => {
+    const p = camera.position;
+    const cx = hf.x0 + (cj + PATCH / 2) * hf.res, cz = hf.z0 + (ci + PATCH / 2) * hf.res;
+    if (ci >= 0 && Math.hypot(p.x - cx, p.z - cz) < PATCH_MOVE) return;
+    const maxI = Math.floor(((nr - 1) * step - PATCH) / step) * step, maxJ = Math.floor(((nc - 1) * step - PATCH) / step) * step;
+    if (maxI < 0 || maxJ < 0) return; // city smaller than the patch
+    ci = Math.min(Math.max(Math.round(((p.z - hf.z0) / hf.res - PATCH / 2) / step) * step, 0), maxI);
+    cj = Math.min(Math.max(Math.round(((p.x - hf.x0) / hf.res - PATCH / 2) / step) * step, 0), maxJ);
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const k = i * n + j, x = hf.x0 + (cj + j) * hf.res, z = hf.z0 + (ci + i) * hf.res;
+      const border = i === 0 || j === 0 || i === n - 1 || j === n - 1;
+      pos[3 * k] = x; pos[3 * k + 2] = z;
+      // the border takes the coarse mesh's height, so both meet without a crack
+      pos[3 * k + 1] = border ? coarseAt(x, z) : hf.at(ci + i, cj + j);
+      uv[2 * k] = (x - R.x0) / W; uv[2 * k + 1] = 1 - (z - R.z0) / H;
+    }
+    g.attributes.position.needsUpdate = true;
+    g.attributes.uv.needsUpdate = true;
+    g.computeVertexNormals();
+    g.computeBoundingSphere();
+    uPatch.value.set(hf.x0 + cj * hf.res, hf.z0 + ci * hf.res, hf.x0 + (cj + PATCH) * hf.res, hf.z0 + (ci + PATCH) * hf.res);
+    mesh.visible = true;
+  };
+  return { mesh, update };
 }
 
 /**

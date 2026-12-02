@@ -753,7 +753,8 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h, landmarks=())
         wl, rl = walls.setdefault(key, []), roofs.setdefault(key, [])
         bw = []  # this building's wall corners (moved to wl below)
         wr, wg, wb = _rgb(inf["wc"])
-        rr, rg, rb = _rgb(inf["rc"])
+        # roof colour per piece: pitched pieces and flat pieces (see build_buildings)
+        rc_pitched, rc_flat = _rgb(inf.get("rc_pitched", inf["rc"])), _rgb(inf.get("rc_flat", inf["rc"]))
         for poly in wall_polys:
             for a, bb, c in _triangles(poly):
                 nrm = np.cross(bb - a, c - a)
@@ -792,6 +793,8 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h, landmarks=())
                     continue
                 if nrm[2] < 0:  # roofs face up
                     bb, c = c, bb
+                # flat = within ~12 degrees of horizontal
+                rr, rg, rb = rc_flat if abs(nrm[2]) > 0.978 * np.linalg.norm(nrm) else rc_pitched
                 for p in (a, bb, c):
                     rl.append((p[0], p[2], -p[1], rr, rg, rb))
     out_dir.mkdir(parents=True, exist_ok=True)

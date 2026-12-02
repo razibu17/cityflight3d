@@ -22,7 +22,8 @@
     },
     "gwr": [
       "vd"
-    ]
+    ],
+    "busColour": "#d71920"
   },
   {
     "id": "bern",
@@ -47,7 +48,9 @@
     },
     "gwr": [
       "be"
-    ]
+    ],
+    "tramColour": "#c8102e",
+    "busColour": "#c8102e"
   },
   {
     "id": "zurich",
@@ -72,7 +75,9 @@
     },
     "gwr": [
       "zh"
-    ]
+    ],
+    "tramColour": "#3466b0",
+    "busColour": "#3466b0"
   },
   {
     "id": "geneve",
@@ -97,7 +102,9 @@
     },
     "gwr": [
       "ge"
-    ]
+    ],
+    "tramColour": "#d4402b",
+    "busColour": "#d4402b"
   },
   {
     "id": "basel",
@@ -123,7 +130,9 @@
     "gwr": [
       "bs",
       "bl"
-    ]
+    ],
+    "tramColour": "#3d8b3d",
+    "busColour": "#3d8b3d"
   },
   {
     "id": "staubin",
@@ -224,7 +233,8 @@
     },
     "gwr": [
       "vs"
-    ]
+    ],
+    "busColour": "#f2c200"
   },
   {
     "id": "luzern",

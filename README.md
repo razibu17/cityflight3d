@@ -10,6 +10,7 @@ How the buildings work:
 - **Far from the camera,** each building is a light box with a generated roof, but with its real footprint and its real eave and ridge heights.
 - **Near the camera (about 1.3 km),** the real swissBUILDINGS3D shapes are loaded piece by piece (500 m chunks) as you fly, and unloaded again when you leave. See `web/src/world/detailed.js` and `tools/sb3d.py`.
 - **Landmarks** that a box would turn into a big wrong block always show their real shape, at every distance. An example is Valère in Sion: the whole castle on its hill is one building in swissBUILDINGS3D. `box_gap()` in `tools/sb3d.py` finds them automatically.
+- **Roof colours:** near the camera each real roof piece is coloured by its slope: tiles on pitched pieces, a flat-roof grey on terraces and flat tops. A whole old-town block can be one swissBUILDINGS3D building, so slate is only chosen for houses.
 - **Gaps in swissBUILDINGS3D are filled in:** walls are added under roofs that have none (`fill_walls()`), and flat roofs are added on walls that have none (`fill_roofs()`).
 - The tiles are from different survey years (2015–2025, depending on the area), so very recent buildings may be missing. Colours and facade styles are not in swissBUILDINGS3D; they still come from OpenStreetMap or are chosen at random.
 The visual style takes its cue from beben.ch: stylised buildings with plaster facades and terracotta roofs, warm low sun, soft shadows, haze and landmark labels.
@@ -212,7 +213,8 @@ cityflight/
             ├── fountain.js   particle jet (Geneva's Jet d'eau)
             ├── roads.js      sharp roads near the camera (render-to-texture)
             ├── lamps.js      street lamps and pools of light at night
-            ├── movers.js     cars, pedestrians and boats
+            ├── movers.js     cars, trams, buses, pedestrians and boats
+            ├── vines.js      rows of vines on the vineyards
             └── bridges.js    bridge decks
 ```
 
@@ -239,7 +241,8 @@ cityflight/
 
 ## What the pipeline does
 
-- **Terrain:** swissALTI3D 2 m tiles via the swisstopo STAC API, resampled to 4 m. Rivers and lakes are carved and get their own water surface.
+- **Terrain:** swissALTI3D 2 m tiles via the swisstopo STAC API, resampled to 4 m. Rivers and lakes are carved and get their own water surface. Big cities draw the whole terrain with 12 m triangles (to keep the vertex count down) plus a 4 m patch of 1.3 km around the camera that moves along with you, so roads in cuttings keep clean edges (`finePatch()` in `web/src/world/terrain.js`).
+- **Ponds and pools:** small water areas (under 3000 m², not part of a river or lake) are drawn from their exact outline with a calm surface and a stone rim, instead of on the 4 m water grid (`find_basins()` in `tools/build_city.py`).
 - **Animated water:** each water vertex gets a current taken from the nearest OSM `waterway=river|canal|stream` line, which OSM draws downstream. Rivers advect ripples and foam streaks along that current with a flow-map shader. Lakes get wind ripples, sun glitter and waves lapping on the shore.
 - **Water jets:** OSM `fountain=jet_water` nodes with a `height` (Geneva's 140 m Jet d'eau) become a GPU particle fountain: a rising column, a mist plume blown downwind and a splash on the lake. It is floodlit at night.
 - **OSM:** buildings and building parts (height, levels, roof shape and colours), land use, water, roads, rails, trees, bridges and named landmarks.
@@ -249,6 +252,9 @@ cityflight/
 - **Shorelines:** the water outline is measured more finely than the 4 m grid, and the banks are shaped from it, so they no longer look like stairs.
 - **Bridges:** OSM bridge outlines (`man_made=bridge`) become one deck over the whole outline. The deck height is fitted to the banks, with parapets and piers. Bridge ways without an outline get a deck along the line.
 - **Horizon:** a 80×80 km low-res terrain from AWS Terrain Tiles. In the browser, height-dependent haze (`web/src/fx/haze.js`) fades distant blocks into the horizon colour.
+- **Trams and buses** follow their real lines: the OSM route relations (one per line and direction) are chained into continuous lines (`export_transit()` in `tools/build_city.py`, file `transit.bin.gz`). A tram is 4 sections and a bus 2, each placed on the line, so they bend around corners. On bridges they drive on the deck: `transit.bin.gz` stores the deck height for those points. Tram and bus colours can be set per city in `tools/cities.json` (`tramColour`, `busColour`).
+- **Vineyards** get 3D rows of vines, 1.8 m apart, planted in the browser (`web/src/world/vines.js`). `export_vineyards()` cuts out buildings and roads and picks the row direction from the slope: along the contour lines on steep terraces (Lavaux), down the slope elsewhere.
+- **Fields** (`landuse=farmland`) are painted one by one, each with its own crop colour and tractor stripes along its longest side (`paint_field()` in `tools/build_city.py`).
 - **Roads:** painted into the ground image for the distance. Every road centre line is also exported (`roads.bin.gz`) together with a road-free ground image (`ground_base.jpg`). Near the camera, the browser draws the roads crisply, with kerbs, dashed centre lines and rails, into two textures that follow you (about 0.3 m per pixel within 600 m and 1.2 m within 2.4 km).
 - **How recent is it?** swissBUILDINGS3D is published every year, but each building is only as recent as the aerial images it was measured from (in St-Aubin: 2023 for most, 2016 for a quarter). Buildings built since then come from the **cadastral survey** (`tools/cadastre.py`, geodienste.ch), which the communes keep up to date. It is free for most cantons, but the service returns no buildings for Lausanne, Neuchâtel and Luzern: there the newest buildings come from OSM only. The city cards in the start menu show the date of every source.
 - **Floor counts:** buildings that only exist in OSM (newer than the swisstopo survey) take their number of floors from the federal building register (GWR, `tools/gwr.py`). It is downloaded once per canton from the Federal Statistical Office (cantons listed under `"gwr"` in `tools/cities.json`). A measured OSM `height` still wins.
