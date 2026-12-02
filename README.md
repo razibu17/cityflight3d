@@ -9,6 +9,8 @@ Free-roam 3D flights over Swiss cities, built from OpenStreetMap and swisstopo d
 How the buildings work:
 - **Far from the camera,** each building is a light box with a generated roof, but with its real footprint and its real eave and ridge heights.
 - **Near the camera (about 1.3 km),** the real swissBUILDINGS3D shapes are loaded piece by piece (500 m chunks) as you fly, and unloaded again when you leave. See `web/src/world/detailed.js` and `tools/sb3d.py`.
+- **Landmarks** that a box would turn into a big wrong block always show their real shape, at every distance. An example is Valère in Sion: the whole castle on its hill is one building in swissBUILDINGS3D. `box_gap()` in `tools/sb3d.py` finds them automatically.
+- **Gaps in swissBUILDINGS3D are filled in:** walls are added under roofs that have none (`fill_walls()`), and flat roofs are added on walls that have none (`fill_roofs()`).
 - The tiles are from different survey years (2015–2025, depending on the area), so very recent buildings may be missing. Colours and facade styles are not in swissBUILDINGS3D; they still come from OpenStreetMap or are chosen at random.
 The visual style takes its cue from beben.ch: stylised buildings with plaster facades and terracotta roofs, warm low sun, soft shadows, haze and landmark labels.
 

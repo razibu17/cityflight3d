@@ -15,6 +15,12 @@ import { byteLinear } from '../data.js';
 //  the camera is beyond UNLOAD_DIST (a bit further, so a chunk at the border
 //  doesn't load and unload over and over while you hover there). While a
 //  chunk's real buildings are shown, its far boxes are hidden.
+//
+//  LANDMARKS are the exception: buildings that a box would show as a big
+//  wrong block, like Valère in Sion (a whole castle on a hill is ONE building
+//  in swissBUILDINGS3D). They have no far box; their real shape is in
+//  b3d/L<cx>_<cz>.bin.gz, loaded once with the city and never unloaded, so
+//  they look right on the skyline too (see box_gap() in tools/sb3d.py).
 // =============================================================================
 
 const LOAD_DIST = 1300, UNLOAD_DIST = 1700; // metres from the camera to the chunk centre
@@ -38,6 +44,10 @@ export class DetailedBuildings {
       center: new THREE.Vector3(meta.rect.x0 + (cx + 0.5) * chunkSize, 0, meta.rect.z0 + (cz + 0.5) * chunkSize),
     }));
     this.alive = true;
+    // the landmark files: loaded right away, never unloaded (not in this.chunks)
+    this.landmarks = (meta.landmarkChunks || []).map(([cx, cz, tris]) => ({
+      key: `L${cx}_${cz}`, tris, state: 'idle', meshes: null }));
+    for (const c of this.landmarks) this.load(c);
   }
 
   /** Call every frame: start loading near chunks, free far ones. */
@@ -200,6 +210,6 @@ export class DetailedBuildings {
 
   dispose() {
     this.alive = false;
-    for (const c of this.chunks) if (c.meshes) c.meshes.forEach((m) => m.geometry.dispose());
+    for (const c of [...this.chunks, ...this.landmarks]) if (c.meshes) c.meshes.forEach((m) => m.geometry.dispose());
   }
 }

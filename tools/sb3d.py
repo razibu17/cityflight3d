@@ -234,6 +234,7 @@ def read_buildings(paths, city, base_alt):
     log(f"  swissBUILDINGS3D pieces: {len(loose)} without matching floor ({joined} joined by position, {alone} on their own)")
     # keep only buildings inside the city rectangle (by footprint centre)
     out = {}
+    capped = 0
     for uid, b in blds.items():
         pts = [r for poly in (b["floors"] or b["roofs"] or b["walls"]) for r in poly[:1]]
         if not pts or not b["roofs"]:
@@ -245,7 +246,59 @@ def read_buildings(paths, city, base_alt):
         c = np.vstack(pts).mean(axis=0)
         if city.xmin < c[0] < city.xmax and city.ymin < c[1] < city.ymax:
             out[uid] = b
+            capped += fill_roofs(b)
+    log(f"  swissBUILDINGS3D: {capped} buildings got a missing roof added on top of their walls")
     return out
+
+
+def fill_roofs(b):
+    """Add the roofs that swissBUILDINGS3D is missing (the opposite of fill_walls).
+
+    Sometimes the file has a building's walls but only PART of its roof: e.g. a
+    5-floor block near the Chateau de Bethusy in Lausanne has walls 20 m high,
+    but its only roof is that of a 6 m annex. Up close it is an open box (you
+    see the inside of its walls); far away its box is only 6 m tall, because
+    the box height comes from the roofs.
+
+    So we look at the part of the footprint (seen from above) that no roof
+    covers. Where such a part is big enough and the walls around it stand more
+    than 2 m above the highest roof, we put a flat roof on it, at the top of
+    those walls. (A real inner courtyard is not affected: it has no floor, so
+    it is not part of the footprint.) Returns 1 if a roof was added, else 0."""
+    if not b["walls"] or not b["floors"] or b["kind"] in CANOPY_KINDS:
+        return 0
+    fp = footprint(b)
+    if fp is None:
+        return 0
+    cover = []
+    for poly in b["roofs"]:
+        ext = poly[0][:, :2]
+        if len(ext) >= 3:
+            q = Polygon(ext).buffer(0)
+            if q.area > 0.01:
+                cover.append(q)
+    bare = fp.difference(shapely.union_all(cover).buffer(0.3)) if cover else fp
+    wv = np.vstack([r for poly in b["walls"] for r in poly])
+    added = []
+    for q in getattr(bare, "geoms", [bare]):
+        # big enough, and not a thin sliver along an edge (at least 2 m wide)
+        if q.geom_type != "Polygon" or q.area < 15 or q.buffer(-1.0).is_empty:
+            continue
+        # the wall corners standing on this part's outline (within 1 m of it)
+        d = shapely.distance(q.boundary, shapely.points(wv[:, :2]))
+        near = wv[d < 1.0, 2]
+        if not len(near):
+            continue
+        top = float(near.max())
+        if top - b.get("roof_max", -1e9) < 2.0:
+            continue  # the walls don't stand above the roofs: nothing is missing
+        q = shapely.geometry.polygon.orient(q, 1.0)  # counter-clockwise: the roof faces up
+        rings = [np.column_stack([np.array(r.coords)[:-1], np.full(len(r.coords) - 1, top)])
+                 for r in [q.exterior, *q.interiors]]
+        added.append(rings)
+    if added:
+        _add(b, "roofs", added)
+    return int(bool(added))
 
 
 def _add(b, key, pieces):
@@ -310,6 +363,52 @@ def max_slope_rise(b):
     return rise
 
 
+# A building is a "landmark" when its far box would stand, on average, more than
+# LANDMARK_GAP metres above its real roofs, over a volume of more than
+# LANDMARK_VOLUME m3 (so small sheds and ordinary houses on slopes never qualify).
+LANDMARK_GAP = 6.0
+LANDMARK_VOLUME = 3000.0
+
+
+def box_gap(b, fp, ground, box_top):
+    """Average height (m) by which the far box (flat top at box_top over the whole
+    footprint fp) stands above the real building, measured on a 1 m grid.
+
+    For an ordinary building it is about 0. For Valere in Sion (one
+    swissBUILDINGS3D "building" covering a whole castle on a hilltop: walls,
+    courtyards, a church) it is tens of metres: the box is a 67 m block where
+    the real complex is mostly low walls with a church at the top."""
+    if fp.area < 150 or box_top - ground < 10:
+        return 0.0  # small or low: a box is good enough
+    x0, y0, x1, y1 = fp.bounds
+    gx, gy = np.meshgrid(np.arange(x0 + 0.5, x1, 1.0), np.arange(y0 + 0.5, y1, 1.0))
+    gx, gy = gx.ravel(), gy.ravel()
+    inside = shapely.contains_xy(fp, gx, gy)
+    gx, gy = gx[inside], gy[inside]
+    if not len(gx):
+        return 0.0
+    top = np.full(len(gx), ground)  # no roof above a point: the real building is the ground there
+    for poly in b["roofs"]:
+        for a, p, c in _triangles(poly):
+            # the grid points inside this triangle (seen from above): barycentric coordinates
+            sel = ((gx >= min(a[0], p[0], c[0])) & (gx <= max(a[0], p[0], c[0]))
+                   & (gy >= min(a[1], p[1], c[1])) & (gy <= max(a[1], p[1], c[1])))
+            if not sel.any():
+                continue
+            det = (p[1] - c[1]) * (a[0] - c[0]) + (c[0] - p[0]) * (a[1] - c[1])
+            if abs(det) < 1e-9:
+                continue  # a vertical roof piece: no area seen from above
+            x, y = gx[sel], gy[sel]
+            l1 = ((p[1] - c[1]) * (x - c[0]) + (c[0] - p[0]) * (y - c[1])) / det
+            l2 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / det
+            l3 = 1 - l1 - l2
+            ok = (l1 >= -1e-6) & (l2 >= -1e-6) & (l3 >= -1e-6)
+            z = l1 * a[2] + l2 * p[2] + l3 * c[2]
+            idx = np.flatnonzero(sel)[ok]
+            top[idx] = np.maximum(top[idx], z[ok])
+    return float(np.maximum(box_top - top, 0).mean())
+
+
 def make_records(blds, osm_b, city, el_polygons, parse_num):
     """Turn swissBUILDINGS3D buildings into records for build_buildings():
     {"id", "tags", "poly", "part", "uid"}. Tags that OSM knows better (building
@@ -353,9 +452,14 @@ def make_records(blds, osm_b, city, el_polygons, parse_num):
             tags["roof:height"] = f"{rh:.2f}"
         if b["kind"] in CANOPY_KINDS:
             tags["building"] = "roof"
+        # How badly does a box show this building? (see box_gap)
+        gap = box_gap(b, fp, g, rmax - (0.0 if flat else rh))
         # "ridge" = real height of the highest roof point (same units as the terrain):
         # build_buildings() puts the far box's top exactly there (see below)
         recs.append({"id": n + 1, "tags": tags, "poly": fp, "part": False, "uid": uid, "ridge": rmax,
+                     # "landmark": the box would be a big wrong block (a castle on a hill,
+                     # a stepped complex): its real shape is shown at every distance instead
+                     "landmark": gap * fp.area if gap > LANDMARK_GAP and gap * fp.area > LANDMARK_VOLUME else 0.0,
                      # A construction site when surveyed if ALL its roofs were "Im Bau": then
                      # OSM may know the finished building. (Walls or a floor marked "Im Bau"
                      # under a finished roof are fine: e.g. the MCBA in Lausanne.)
@@ -565,15 +669,40 @@ def pack_chunk(W, R):
             + wbytes + rbytes)
 
 
-def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h):
+# At most this many triangles of landmark buildings, which are drawn at every
+# distance (Valere in Sion is about 20,000).
+LANDMARK_BUDGET = 150_000
+
+
+def pick_landmarks(blds, scores):
+    """The landmark buildings to show at every distance: the worst boxes first
+    (scores: {uid: wrong volume in m3}, see box_gap), until LANDMARK_BUDGET."""
+    chosen, used = set(), 0
+    for uid in sorted(scores, key=scores.get, reverse=True):
+        b = blds[uid]
+        # rough triangle count: a polygon with n corners makes n - 2 triangles
+        # (plus the walls fill_walls may add: not counted, they are few)
+        n = sum(max(len(r) - 2, 1) for poly in b["walls"] + b["roofs"] for r in poly)
+        if used + n > LANDMARK_BUDGET:
+            continue
+        chosen.add(uid)
+        used += n
+    return chosen
+
+
+def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h, landmarks=()):
     """Write the real triangles of every building, grouped by 500 m chunk.
 
     info: {uid: {"wc", "rc", "style"}} wall colour, roof colour and facade style
     chosen by build_buildings() (so near and far versions look the same).
+    landmarks: uids of buildings shown at EVERY distance (see box_gap): they go
+    into separate files b3d/L<cx>_<cz>.bin.gz that the browser loads once and
+    never unloads (their far boxes are left out of buildings.json.gz).
 
     Positions are browser coordinates (x, y up, z = -north); every 3 corners
     make one triangle, facing outwards / upwards. See pack_chunk() for the
-    file layout of b3d/<cx>_<cz>.bin.gz."""
+    file layout of b3d/<cx>_<cz>.bin.gz.
+    Returns (index of the normal chunks, index of the landmark chunks)."""
     tex_w, tex_h = 12.0, 4 * floor_h  # the facade texture covers 4 bays of 3 m x 4 floors
     walls, roofs = {}, {}
     synthesized = 0  # buildings that got missing walls added (see fill_walls)
@@ -593,7 +722,7 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h):
         if not wall_polys + b["roofs"]:
             continue
         cen = np.vstack([r for poly in wall_polys + b["roofs"] for r in poly]).mean(axis=0)
-        key = (int((cen[0] - city.xmin) // chunk), int((city.ymax - cen[1]) // chunk))
+        key = (int((cen[0] - city.xmin) // chunk), int((city.ymax - cen[1]) // chunk), uid in landmarks)
         wl, rl = walls.setdefault(key, []), roofs.setdefault(key, [])
         bw = []  # this building's wall corners (moved to wl below)
         wr, wg, wb = _rgb(inf["wc"])
@@ -641,14 +770,18 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h):
     out_dir.mkdir(parents=True, exist_ok=True)
     for f in out_dir.glob("*.bin.gz"):
         f.unlink()
-    index, total = [], 0
+    index, lm_index, total = [], [], 0
     for key in sorted(set(walls) | set(roofs)):
         W = np.array(walls.get(key, []), dtype=np.float64).reshape(-1, 9)
         R = np.array(roofs.get(key, []), dtype=np.float64).reshape(-1, 6)
-        with open(out_dir / f"{key[0]}_{key[1]}.bin.gz", "wb") as raw,                 gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=9, mtime=0) as fh:
+        name = f"{'L' if key[2] else ''}{key[0]}_{key[1]}.bin.gz"
+        with open(out_dir / name, "wb") as raw,                 gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=9, mtime=0) as fh:
             fh.write(pack_chunk(W, R))
-        index.append([key[0], key[1], (len(W) + len(R)) // 3])
+        (lm_index if key[2] else index).append([key[0], key[1], (len(W) + len(R)) // 3])
         total += (len(W) + len(R)) // 3
     log(f"  detailed meshes: {len(index)} chunks, {total:,} triangles "
         f"({synthesized} buildings got missing walls added under their roof edges)")
-    return index
+    if lm_index:
+        log(f"  landmarks (real shape at every distance): {len(landmarks)} buildings, "
+            f"{sum(t for _, _, t in lm_index):,} triangles in {len(lm_index)} files")
+    return index, lm_index

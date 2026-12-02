@@ -2319,7 +2319,12 @@ out center tags;"""
             bl["det"] = [[], []]  # no invented dormers/chimneys: the real ones are in the detailed meshes
     info = {bl["uid"]: {"wc": bl["wc"], "rc": bl["rc"], "style": bl["style"], "base": bl["b"]}
             for bl in blds if bl.get("uid")}
-    detail_index = sb3d.write_detail_chunks(sb_blds, info, city, out / "b3d", CHUNK, FLOOR_H)
+    # Landmarks: buildings a box would show as a big wrong block (Valère in Sion,
+    # a castle on its hill). Their real shape is shown at every distance instead.
+    landmarks = sb3d.pick_landmarks(sb_blds, {r["uid"]: r["landmark"] for r in records
+                                              if r.get("landmark") and r["uid"] in info})
+    detail_index, landmark_index = sb3d.write_detail_chunks(sb_blds, info, city, out / "b3d", CHUNK, FLOOR_H,
+                                                            landmarks)
     # surface (terrain + roofs) for collision & label occlusion
     # "Surface" = terrain + roof tops: the browser uses it to stop the camera from
     # flying through buildings and to hide labels behind them. Buildings are drawn
@@ -2336,6 +2341,8 @@ out center tags;"""
     # gzip-compressed (the browser decompresses it natively).
     chunks = {}
     for bl in blds:
+        if bl.get("uid") in landmarks:
+            continue  # no far box: the real shape is always shown (b3d/L*.bin.gz)
         cx = int((bl["c"][0] - city.xmin) // CHUNK)
         cz = int((city.ymax - bl["c"][1]) // CHUNK)
         rings = [np.round(np.column_stack([r[:, 0], -r[:, 1]]).ravel(), 1).tolist() for r in bl["rings"]]
@@ -2436,6 +2443,7 @@ out center tags;"""
         "fountains": fountains,
         "roadClasses": road_classes,
         "detailChunks": detail_index,  # [cx, cz, triangles] of the chunks with b3d/<cx>_<cz>.bin.gz files
+        "landmarkChunks": landmark_index,  # the same for b3d/L<cx>_<cz>.bin.gz: always shown
         "start": {"pos": [float(cx_), cam_y, float(-cy_)], "target": [float(tx_), tgt_y, float(-ty_)]},
         "counts": {"buildings": len(blds), "trees": int(len(trees)), "labels": len(labels),
                    "waterVerts": int(len(wverts))},
