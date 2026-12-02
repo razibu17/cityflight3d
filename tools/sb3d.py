@@ -39,7 +39,7 @@ import numpy as np
 import pyogrio.raw as ogr
 import requests
 import shapely
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
 
 from wkb3d import read_polygons
 
@@ -260,16 +260,21 @@ def fill_roofs(b):
     see the inside of its walls); far away its box is only 6 m tall, because
     the box height comes from the roofs.
 
-    So we look at the part of the footprint (seen from above) that no roof
-    covers. Where such a part is big enough and the walls around it stand more
-    than 2 m above the highest roof, we put a flat roof on it, at the top of
-    those walls. (A real inner courtyard is not affected: it has no floor, so
-    it is not part of the footprint.) Returns 1 if a roof was added, else 0."""
+    So we look at the parts of the footprint (seen from above) that no roof
+    covers: the building has a floor there, so it must have a roof too. Where
+    such a part is big enough and walls stand around it, we put a flat roof on
+    it, at the usual height of those walls. (A real inner courtyard is not
+    affected: it has no floor, so it is not part of the footprint.)
+    We don't compare with the building's other roofs: one building can have
+    roofs at many heights (a long block near the Chapelle de Bethusy had a
+    roof 1 m above the walls of its roofless part).
+    Returns 1 if a roof was added, else 0."""
     if not b["walls"] or not b["floors"] or b["kind"] in CANOPY_KINDS:
         return 0
     fp = footprint(b)
     if fp is None:
         return 0
+    ground = ground_of(b)
     cover = []
     for poly in b["roofs"]:
         ext = poly[0][:, :2]
@@ -278,20 +283,42 @@ def fill_roofs(b):
             if q.area > 0.01:
                 cover.append(q)
     bare = fp.difference(shapely.union_all(cover).buffer(0.3)) if cover else fp
-    wv = np.vstack([r for poly in b["walls"] for r in poly])
+    # every wall piece seen from above: a line (its two farthest-apart corners) and its top
+    wall_lines = []
+    for poly in b["walls"]:
+        r = poly[0]
+        if len(r) >= 3:
+            xy = r[:, :2]
+            c = xy - xy.mean(axis=0)
+            axis = np.linalg.svd(c, full_matrices=False)[2][0]  # main direction of the piece
+            t = c @ axis
+            a, e = xy[np.argmin(t)], xy[np.argmax(t)]
+            if np.hypot(*(e - a)) > 0.1:
+                wall_lines.append((LineString([a, e]), float(r[:, 2].max())))
     added = []
     for q in getattr(bare, "geoms", [bare]):
         # big enough, and not a thin sliver along an edge (at least 2 m wide)
         if q.geom_type != "Polygon" or q.area < 15 or q.buffer(-1.0).is_empty:
             continue
-        # the wall corners standing on this part's outline (within 1 m of it)
-        d = shapely.distance(q.boundary, shapely.points(wv[:, :2]))
-        near = wv[d < 1.0, 2]
-        if not len(near):
-            continue
-        top = float(near.max())
-        if top - b.get("roof_max", -1e9) < 2.0:
-            continue  # the walls don't stand above the roofs: nothing is missing
+        # Height of the new roof: the wall pieces standing on this part's outline
+        # (the length of each that runs within 1 m of it), each with its top
+        # height; then the height that half of that wall length reaches (a
+        # weighted median). The single highest wall could belong to a taller
+        # neighbouring part and would lift the whole roof.
+        band = q.exterior.buffer(1.0)
+        tops, lens = [], []
+        for line, wtop in wall_lines:
+            ln = line.intersection(band).length
+            if ln > 0.5:
+                tops.append(wtop)
+                lens.append(ln)
+        if sum(lens) < 0.5 * q.exterior.length:
+            continue  # walls on less than half the outline: not a closed, roofless room
+        order = np.argsort(tops)
+        cum = np.cumsum(np.array(lens)[order])
+        top = float(np.array(tops)[order][np.searchsorted(cum, cum[-1] / 2)])
+        if top - ground < 2.5:
+            continue  # low walls only (a wall around a garden, a ramp): no roof
         q = shapely.geometry.polygon.orient(q, 1.0)  # counter-clockwise: the roof faces up
         rings = [np.column_stack([np.array(r.coords)[:-1], np.full(len(r.coords) - 1, top)])
                  for r in [q.exterior, *q.interiors]]
