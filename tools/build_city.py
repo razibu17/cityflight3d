@@ -2182,6 +2182,15 @@ def build_bridges(city, env, dem, wmask):
                 if p.area > 30:
                     outlines.append(p.simplify(0.3))
     outlines = flat_polys(unary_union(outlines)) if outlines else []
+    # the roads and rails on bridges: where they leave an outline are its abutments
+    bridge_lines = []
+    for el in env["elements"]:
+        t = el.get("tags", {})
+        if el["type"] == "way" and is_bridge(t) and (t.get("highway") in BRIDGE_W or t.get("railway") in RAILS):
+            c = el_line(el, city)
+            if c is not None:
+                bridge_lines.append(LineString(c))
+    line_tree = shapely.STRtree(bridge_lines) if bridge_lines else None
     n_poly = 0
     for poly in outlines:
         ring = poly.exterior
@@ -2189,9 +2198,26 @@ def build_bridges(city, env, dem, wmask):
         # land samples just outside the outline give the abutment heights
         # Sample points every 2 m on a ring 2.5 m OUTSIDE the outline. Where such a
         # point is on land, the ground height there is where the deck must meet the bank.
-        outside = np.array([poly.buffer(2.5, join_style="mitre").exterior.interpolate(d).coords[0]
-                            for d in np.arange(0, ring.length, 2.0)])
+        out_ring = poly.buffer(2.5, join_style="mitre").exterior
+        outside = np.array([out_ring.interpolate(d).coords[0] for d in np.arange(0, ring.length, 2.0)])
         land = ~is_water(outside[:, 0], outside[:, 1])
+        # A viaduct over a valley (the Grand-Pont in Lausanne crosses the Flon 25 m
+        # up): along its long sides the "land" is the valley floor, and a deck fitted
+        # to all of it sagged into a ramp. Where roads run over the deck, only the
+        # points where they leave it count: the ends of those roads, moved onto the ring.
+        # (Ways split in the middle of the bridge are joined first: a joint is no end.)
+        ends = []
+        if line_tree is not None:
+            on = [bridge_lines[k] for k in line_tree.query(poly, predicate="intersects")]
+            on = [ln for ln in on if ln.intersection(poly.buffer(1.0)).length > 0.5 * ln.length]
+            merged = linemerge(on) if len(on) > 1 else (on[0] if on else None)
+            for ln in getattr(merged, "geoms", [merged] if merged is not None else []):
+                for e in (ln.coords[0], ln.coords[-1]):
+                    q = out_ring.interpolate(out_ring.project(Point(e)))
+                    ends.append((q.x, q.y))
+        if len(ends) >= 2 and np.ptp(np.array(ends), axis=0).max() > 10:
+            outside = np.array(ends)
+            land = np.ones(len(outside), bool)
         h = city.sample(dem, outside[:, 0], outside[:, 1])
         if land.sum() >= 3:
             P, H = outside[land], h[land]
@@ -2687,7 +2713,8 @@ out center tags;"""
     #    makes the light version shown FAR from the camera, and
     #  - its real triangles, written per chunk, shown NEAR the camera.
     sb_paths = sb3d.tile_paths(city, CACHE)
-    sb_blds = sb3d.read_buildings(sb_paths, city, base_alt)
+    # (the pieces of the city are kept in a cache: see sb3d.read_layers_cached)
+    sb_blds = sb3d.read_buildings(sb_paths, city, base_alt, CACHE / "sb3d_pieces" / f"{city.id}.pkl")
     # Survey years of the swisstopo buildings, e.g. "2016–2023 (mostly 2023)"
     yrs = [b["year"] for b in sb_blds.values() if b.get("year")]
     if yrs:

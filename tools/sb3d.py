@@ -29,6 +29,7 @@
 import gzip
 import json
 import math
+import pickle
 import random
 import re
 import struct
@@ -118,6 +119,55 @@ def tile_paths(city, cache):
 
 
 # ----------------------------------------------------------------------------- 2. read
+# The fields of the swissBUILDINGS3D layers that read_buildings() uses
+FIELDS = ("UUID", "OBJEKTART", "HERKUNFT_JAHR")
+
+
+def _stamp(path):
+    """Last change of a FileGDB database (a folder of files): its newest file."""
+    return max((f.stat().st_mtime for f in Path(path).iterdir()), default=0.0)
+
+
+def read_layers_cached(path, bbox, cache_file):
+    """read_layer() for the Floor, Roof and Wall layers, kept in a cache file.
+
+    Reading the national database takes about 12 minutes per city, even for a
+    small area: the layers are read through an SQL CAST (see read_layer), and
+    GDAL then scans the whole 30 GB file instead of using its spatial index. The
+    pieces of one city are only a few hundred MB, so after the first build we
+    keep them in tools/cache/sb3d_pieces/<city>.pkl and later builds read them in
+    seconds. The cache is rebuilt by itself when the database or the city's box
+    changes. Delete the folder to free the space."""
+    key = (str(path), _stamp(path), tuple(round(v, 1) for v in bbox))
+    if cache_file.exists():
+        try:
+            with open(cache_file, "rb") as fh:
+                cached = pickle.load(fh)
+            if cached.get(key) is not None:
+                return cached[key]
+        except Exception:
+            pass  # unreadable cache: read the database again
+    layers = {}
+    for layer in ("Floor", "Roof", "Wall"):
+        F, polys = read_layer(path, layer, bbox)
+        layers[layer] = ({k: F[k] for k in FIELDS}, polys)  # only the fields we use
+    cached = {}
+    if cache_file.exists():
+        try:
+            with open(cache_file, "rb") as fh:
+                cached = pickle.load(fh)  # other databases of the same city (map-sheet tiles)
+        except Exception:
+            cached = {}
+    cached = {k: v for k, v in cached.items() if k[0] != str(path)}  # drop older versions of this database
+    cached[key] = layers
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cache_file.with_suffix(".tmp")
+    with open(tmp, "wb") as fh:
+        pickle.dump(cached, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    tmp.replace(cache_file)
+    return layers
+
+
 def read_layer(path, layer, bbox=None):
     """Read one layer: returns (field dict, list of polygons per feature).
 
@@ -142,7 +192,7 @@ def _year(v):
         return 0
 
 
-def read_buildings(paths, city, base_alt):
+def read_buildings(paths, city, base_alt, cache_file=None):
     """All buildings of the city: {id: {kind, roof_max, roof_min, roofs, walls, floors}}.
     Every polygon is a list of rings; each ring an (n, 3) array in LOCAL coordinates
     (x east, y north, z = altitude - base_alt), the same as build_city.py uses.
@@ -161,7 +211,10 @@ def read_buildings(paths, city, base_alt):
     for p in paths:
         # the city rectangle in LV95 metres, with a 100 m margin
         bbox = (city.E0 + city.xmin - 100, city.N0 + city.ymin - 100, city.E0 + city.xmax + 100, city.N0 + city.ymax + 100)
-        layers = {layer: read_layer(p, layer, bbox) for layer in ("Floor", "Roof", "Wall")}
+        if cache_file is not None:
+            layers = read_layers_cached(p, bbox, cache_file)
+        else:
+            layers = {layer: read_layer(p, layer, bbox) for layer in ("Floor", "Roof", "Wall")}
         # 1. floors start the buildings
         F, polys = layers["Floor"]
         for i, uid in enumerate(F["UUID"]):
@@ -717,6 +770,49 @@ def pick_landmarks(blds, scores):
     return chosen
 
 
+def _outline(b):
+    """The building seen from above: its floors (the footprint on the ground),
+    or, for a building without floors, its roofs."""
+    parts = []
+    for poly in (b["floors"] or b["roofs"]):
+        ext = poly[0][:, :2]
+        if len(ext) >= 3:
+            q = Polygon(ext).buffer(0)
+            if q.area > 0.01:
+                parts.append(q)
+    if not parts:
+        return None
+    u = shapely.union_all(parts).buffer(0.05)
+    shapely.prepare(u)
+    return u
+
+
+def _faces_in(tris, outline, cen):
+    """For each wall triangle: True if it must be flipped to face outwards.
+
+    Walls are drawn one-sided: from behind, a wall is invisible. So each must
+    face OUT of the building. Turning them away from the building's centre is
+    wrong for courtyards, L-shaped or curved blocks: there the walls on the
+    inner side ended up facing inwards, invisible from outside, and the roofs
+    above them seemed to float in the air (e.g. the long block on Rue Centrale
+    in Lausanne, east of the Grand-Pont, had 29% of its walls invisible).
+    So we look at the building's outline seen from above: 0.4 m in front of
+    the wall must be outside, 0.4 m behind it inside. Only where that doesn't
+    tell (a wall inside the building, or no outline) the centre rule is used."""
+    if not tris:
+        return []
+    T = np.array(tris)  # (n, 3 corners, xyz)
+    nrm = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    mid = T.mean(axis=1)
+    h = nrm[:, :2] / np.maximum(np.linalg.norm(nrm[:, :2], axis=1), 1e-9)[:, None]
+    flip = (h * (mid[:, :2] - cen[:2])).sum(axis=1) < 0  # the centre rule
+    if outline is not None:
+        front = shapely.contains_xy(outline, mid[:, 0] + 0.4 * h[:, 0], mid[:, 1] + 0.4 * h[:, 1])
+        back = shapely.contains_xy(outline, mid[:, 0] - 0.4 * h[:, 0], mid[:, 1] - 0.4 * h[:, 1])
+        flip = np.where(front & ~back, True, np.where(back & ~front, False, flip))
+    return flip.tolist()
+
+
 def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h, landmarks=()):
     """Write the real triangles of every building, grouped by 500 m chunk.
 
@@ -749,35 +845,35 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h, landmarks=())
         if not wall_polys + b["roofs"]:
             continue
         cen = np.vstack([r for poly in wall_polys + b["roofs"] for r in poly]).mean(axis=0)
+        outline = _outline(b)
         key = (int((cen[0] - city.xmin) // chunk), int((city.ymax - cen[1]) // chunk), uid in landmarks)
         wl, rl = walls.setdefault(key, []), roofs.setdefault(key, [])
         bw = []  # this building's wall corners (moved to wl below)
         wr, wg, wb = _rgb(inf["wc"])
         # roof colour per piece: pitched pieces and flat pieces (see build_buildings)
         rc_pitched, rc_flat = _rgb(inf.get("rc_pitched", inf["rc"])), _rgb(inf.get("rc_flat", inf["rc"]))
-        for poly in wall_polys:
-            for a, bb, c in _triangles(poly):
-                nrm = np.cross(bb - a, c - a)
-                ln = np.linalg.norm(nrm)
-                if ln < 1e-6:
-                    continue
-                nrm /= ln
-                # face outwards: away from the building's centre (horizontally)
-                mid = (a + bb + c) / 3
-                if np.dot(nrm[:2], mid[:2] - cen[:2]) < 0:
-                    bb, c, nrm = c, bb, -nrm
-                # walls start a bit below the ground (the terrain is smoothed: no gaps)
-                tri = [p.copy() for p in (a, bb, c)]
-                for p in tri:
-                    if p[2] < g + 0.3:
-                        p[2] -= 1.5
-                # texture coordinates: u = metres along the wall, v = metres above ground
-                t = np.array([-nrm[1], nrm[0]])
-                tl = np.linalg.norm(t)
-                t = t / tl if tl > 1e-6 else np.array([1.0, 0.0])
-                for p in tri:
-                    bw.append([p[0], p[2], -p[1], (p[0] * t[0] + p[1] * t[1]) / tex_w, (p[2] - g) / tex_h,
-                               wr, wg, wb, inf["style"]])
+        tris = [t for poly in wall_polys for t in _triangles(poly)]
+        flip = _faces_in(tris, outline, cen)
+        for (a, bb, c), fl in zip(tris, flip):
+            nrm = np.cross(bb - a, c - a)
+            ln = np.linalg.norm(nrm)
+            if ln < 1e-6:
+                continue
+            nrm /= ln
+            if fl:  # make it face outwards (see _faces_in)
+                bb, c, nrm = c, bb, -nrm
+            # walls start a bit below the ground (the terrain is smoothed: no gaps)
+            tri = [p.copy() for p in (a, bb, c)]
+            for p in tri:
+                if p[2] < g + 0.3:
+                    p[2] -= 1.5
+            # texture coordinates: u = metres along the wall, v = metres above ground
+            t = np.array([-nrm[1], nrm[0]])
+            tl = np.linalg.norm(t)
+            t = t / tl if tl > 1e-6 else np.array([1.0, 0.0])
+            for p in tri:
+                bw.append([p[0], p[2], -p[1], (p[0] * t[0] + p[1] * t[1]) / tex_w, (p[2] - g) / tex_h,
+                           wr, wg, wb, inf["style"]])
         if bw:
             # u (metres along the wall / 12) can reach +-500 far from the city
             # centre. The facade texture repeats every 1.0 in u, so we can subtract

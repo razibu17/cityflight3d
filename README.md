@@ -85,7 +85,7 @@ run.bat
 
 `run.bat` starts a small local web server (`web\serve.py`) and opens http://127.0.0.1:8766/ (the first version uses port 8765, so both can run at the same time). You need a recent Chrome, Edge or Firefox with WebGL2. You don't need Node.js: three.js (r170) is included in `web/vendor/three`.
 
-Downloads are cached in `tools/cache/`, so rebuilding a city after changing the code is fast. You can delete that folder (about 1.2 GB) at any time. To refresh the map data, download a newer `.pbf` and run `extract_osm.py` again.
+Downloads are cached in `tools/cache/`, so rebuilding a city after changing the code is fast. The swissBUILDINGS3D pieces of each city are kept there too (`tools/cache/sb3d_pieces/`): the first build of a city reads them from the database (about 12 minutes with the national file), and later builds take seconds for this step. You can delete that folder at any time; it is rebuilt when needed. To refresh the map data, download a newer `.pbf` and run `extract_osm.py` again.
 
 If you skip step 2, `build_city.py` falls back to querying the public Overpass servers in small tiles. This works but is slow, and they are often overloaded.
 
