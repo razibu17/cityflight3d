@@ -8,7 +8,8 @@ REM  copy program built into Windows 10/11). See "Publishing on a web server"
 REM  in README.md for the nginx configuration.
 REM
 REM  Usage (from a terminal in this folder, or double-click for "all"):
-REM    deploy.bat              everything: the code and all cities (~400 MB)
+REM    deploy.bat              everything: the code and all cities (~430 MB);
+REM                            first removes the old building chunks (data\*\b3d) on the server
 REM    deploy.bat code         only the code (after changing web\src etc., ~15 MB)
 REM    deploy.bat lausanne     only one city (after rebuilding it)
 REM
@@ -68,6 +69,11 @@ if not exist web\data\%WHAT%\meta.json (
 goto :city
 
 :all
+REM Remove the detailed building chunks of every city first (data/*/b3d): each
+REM build writes a new set, and chunks a new build no longer has would
+REM otherwise stay on the server forever (scp adds and replaces, never deletes).
+echo Removing the old building chunks on the server ...
+ssh %SERVER% "rm -rf %REMOTE_DIR%/data/*/b3d" || goto :failed
 echo Uploading the code and all cities (this can take a while^) ...
 REM -r = copy folders with everything inside, -C = compress on the way
 scp -r -C web\index.html web\.htaccess web\src web\vendor web\assets web\data %SERVER%:%REMOTE_DIR%/ || goto :failed

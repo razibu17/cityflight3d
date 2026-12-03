@@ -153,7 +153,7 @@ deploy.bat code         only the code, after changing web\src (about 15 MB)
 deploy.bat lausanne     only one city, after rebuilding it
 ```
 
-`deploy.bat` uses `ssh` and `scp`, which are built into Windows 10/11. After every upload it runs `chmod -R a+rX` on the server folder, so the web server may read the files and open the folders. It uploads only `web\index.html`, `web\.htaccess`, `web\src`, `web\vendor`, `web\assets` and `web\data`. It never uploads `tools`, the venv, the download cache (tens of GB) or `serve.py`. All paths in the app are relative, so it also works in a subfolder (`https://example.ch/cityflight3d/`).
+`deploy.bat` uses `ssh` and `scp`, which are built into Windows 10/11. After every upload it runs `chmod -R a+rX` on the server folder, so the web server may read the files and open the folders. It uploads only `web\index.html`, `web\.htaccess`, `web\src`, `web\vendor`, `web\assets` and `web\data`. It never uploads `tools`, the venv, the download cache (tens of GB) or `serve.py`. Before uploading, it deletes on the server what a new build replaces completely: the building chunks of every city (`data/*/b3d`) for a full upload, or the whole city folder for `deploy.bat <city>`. Otherwise chunks a new build no longer has would stay there, because `scp` never deletes files. All paths in the app are relative, so it also works in a subfolder (`https://example.ch/cityflight3d/`).
 
 To avoid typing your password for every step, set up an SSH key once:
 
