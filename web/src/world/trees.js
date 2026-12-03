@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { VIEW_LIMIT } from '../device.js';
 
 // =============================================================================
 //  trees.js: stylised trees, drawn with "instancing"
@@ -165,7 +166,10 @@ function treeGeometries() {
 
 // LOD = "level of detail": detailed trees within 450 m, simpler ones up to
 // 1.8 km, tiny pyramids up to 12 km (so forests don't end abruptly), nothing beyond.
-const NEAR = 450, MID = 1800, FAR = 12000;
+const FAR = VIEW_LIMIT || 12000; // phones: nothing beyond the limited view (device.js)
+let NEAR = 450, MID = 1800;
+/** Low quality swaps to the simpler trees closer to the camera (main.js, setupComposer). */
+export function setTreeRange(low) { NEAR = low ? 270 : 450; MID = low ? 1100 : 1800; }
 const _c = new THREE.Vector3();
 /** call every frame: LOD swap + distance culling per chunk */
 export function updateTrees(group, camera) {

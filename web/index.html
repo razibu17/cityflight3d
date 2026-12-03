@@ -20,7 +20,8 @@
   html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1c20; color: var(--txt);
     font: 14px/1.4 system-ui, "Segoe UI", sans-serif; }
   #app { position: fixed; inset: 0; }
-  #app canvas { display: block; }
+  /* touch-action: none = finger gestures go to the app (earth.js), the browser doesn't scroll or zoom the page */
+  #app canvas { display: block; touch-action: none; }
   #labels { position: fixed; inset: 0; pointer-events: none; }
   .cond { font-family: "Barlow Condensed", "Arial Narrow", sans-serif; font-weight: 600; }
 
@@ -98,6 +99,48 @@
     background: var(--ui); border-radius: 8px; padding: 8px 14px; font-size: 13px; transition: opacity .4s; }
   #crosshair { position: fixed; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%;
     background: rgba(255,255,255,.7); box-shadow: 0 0 3px rgba(0,0,0,.6); z-index: 9; display: none; pointer-events: none; }
+  /* compass (Earth navigation): the needle turns with the view; a tap = north up, looking down */
+  #compass { position: fixed; right: 14px; bottom: 44px; width: 44px; height: 44px; border-radius: 50%; z-index: 10;
+    background: var(--ui); border: 1px solid var(--line); backdrop-filter: blur(6px); cursor: pointer; padding: 0; }
+  #compass:hover { border-color: var(--acc); }
+  #needle { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; pointer-events: none; }
+  #needle b { font: 600 11px/1 "Barlow Condensed", sans-serif; color: var(--acc); margin-top: 3px; }
+  #needle i { width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent;
+    border-bottom: 13px solid var(--acc); }
+  #needle i + i { border-bottom: 0; border-top: 13px solid var(--mut); }
+  /* short messages (e.g. "Quality lowered"), see toast() in main.js */
+  #toast { position: fixed; left: 50%; top: 14px; transform: translateX(-50%); z-index: 30; pointer-events: none;
+    background: var(--ui); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; font-size: 13px;
+    opacity: 0; transition: opacity .4s; }
+  #toast.on { opacity: 1; }
+  #btnHelp { display: none; }
+  /* joystick (touch screens, Flight): a disk inside a circle, see ui/joystick.js */
+  #stick { position: fixed; left: 24px; bottom: 48px; width: 130px; height: 130px; border-radius: 50%; z-index: 10;
+    background: rgba(18, 20, 24, 0.35); border: 2px solid rgba(255,255,255,0.35); touch-action: none; }
+  #knob { position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%;
+    background: rgba(243, 241, 236, 0.75); box-shadow: 0 2px 8px rgba(0,0,0,.35); pointer-events: none; }
+
+  /* touch screens: bigger buttons and menus for fingers */
+  @media (pointer: coarse) {
+    #side select, #side button { min-height: 40px; font-size: 15px; }
+    #side .head button { min-height: 32px; padding: 0 14px; }
+    #side input[type=range] { height: 28px; }
+  }
+  /* small screens (phones) */
+  @media (max-width: 600px) {
+    #side { width: 220px; right: 8px; top: 8px; }
+    #info { left: 8px; top: 8px; padding: 6px 10px; max-width: calc(100vw - 180px); }
+    #info .city { font-size: 20px; }
+    #info .stats { font-size: 10px; }
+    #menu h1 { font-size: 40px; }
+    #menu p.sub { margin-bottom: 20px; padding: 0 16px; text-align: center; }
+    #help { display: none; left: 8px; right: 8px; bottom: 8px; }
+    body.showHelp #help { display: block; }
+    #btnHelp { display: block; }
+    #attrib { right: 8px; bottom: 4px; left: 64px; text-align: right; font-size: 9px; }
+    #compass { right: 8px; bottom: 34px; }
+    .lbl span { padding: 1px 6px 2px; }
+  }
 </style>
 <!-- Import map: lets JavaScript files write  import * as THREE from 'three' -->
 <!-- and have the browser load the local copy in vendor/ (no npm or bundler needed). -->
@@ -146,7 +189,7 @@
       <option value="low">Low (fast)</option></select></label>
     <label class="row" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="showLabels" checked> Labels</label>
     <div class="row"><button id="btnOrbit">Orbit (O)</button><button id="btnReset">Reset (R)</button></div>
-    <div class="row"><button id="btnMenu">Change city</button></div>
+    <div class="row"><button id="btnMenu">Change city</button><button id="btnHelp" aria-label="Help">?</button></div>
   </div>
   <div class="panel" id="help">
     <!-- two versions of the help: main.js shows the one for the chosen navigation -->
@@ -160,11 +203,21 @@
     <kbd>←↑↓→</kbd> move · <kbd>Shift</kbd>+arrows turn &amp; tilt · <kbd>+</kbd>/<kbd>−</kbd> zoom · <kbd>U</kbd> top view, north up<br>
     <kbd>N</kbd> flight navigation · <kbd>O</kbd> orbit · <kbd>T</kbd>/<kbd>G</kbd> time · <kbd>L</kbd> labels
     </div>
+    <div id="helpStick" style="display:none">
+    <kbd>Joystick</kbd> fly · <kbd>Drag</kbd> look around · <kbd>Pinch</kbd> go up or down
+    </div>
+    <div id="helpTouch" style="display:none">
+    <kbd>Drag</kbd> move · <kbd>Pinch</kbd> zoom · <kbd>Twist</kbd> turn<br>
+    <kbd>Two fingers up/down</kbd> tilt · <kbd>Double tap</kbd> zoom in · compass: north up
+    </div>
   </div>
   <div class="panel" id="attrib"></div>
   <div id="clickhint">Click to look around · WASD to fly</div>
   <div id="crosshair"></div>
+  <div id="stick" style="display:none"><div id="knob"></div></div>
+  <button id="compass" title="North up, looking down (U)" aria-label="North up"><span id="needle"><b>N</b><i></i><i></i></span></button>
 </div>
+<div id="toast"></div>
 
 <!-- type="module" = modern JavaScript with import/export; this starts the app -->
 <script type="module" src="src/main.js"></script>

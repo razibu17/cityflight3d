@@ -45,6 +45,14 @@ export class FlightControls {
     this.orbit.maxPolarAngle = Math.PI * 0.495;
     this.orbit.minDistance = 30;
     this.orbit.maxDistance = 12000;
+    // touch screens (ui/joystick.js + the handlers below):
+    //   stick = the joystick's position, x right, y down, each -1..1
+    //   one finger dragged on the view looks around; two fingers pinched change the height
+    this.stick = { x: 0, y: 0 };
+    this.touches = new Map();
+    this.pinch = 0;
+    // highest allowed height above the ground (limited on phones, see device.js)
+    this.maxAgl = Infinity;
     this.onLockChange = () => {};
     // Google Earth-style navigation (earth.js), used in 'earth' mode
     this.earth = new EarthControls(camera, dom, heightAt);
@@ -77,6 +85,35 @@ export class FlightControls {
       this.speed = THREE.MathUtils.clamp(this.speed * (e.deltaY > 0 ? 1 / 1.15 : 1.15), 5, 2000);
     };
     this._pl = () => this.onLockChange(document.pointerLockElement === dom);
+    // ---- touch, in fly mode
+    this._tdown = (e) => {
+      if (e.pointerType !== 'touch' || this.mode !== 'fly' || this.touches.size >= 2) return;
+      e.preventDefault(); // no emulated mouse events (no pointer lock on a phone)
+      this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      this.pinch = this.touches.size === 2 ? this.fingerDist() : 0;
+    };
+    this._tmove = (e) => {
+      const f = this.touches.get(e.pointerId);
+      if (!f || this.mode !== 'fly') return;
+      const dx = e.clientX - f.x, dy = e.clientY - f.y;
+      f.x = e.clientX; f.y = e.clientY;
+      if (this.touches.size === 1) {
+        // look around: drag right = look right, drag up = look up (like the mouse)
+        this.yaw -= dx * 0.005;
+        this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.005, -1.55, 1.55);
+      } else {
+        // pinch: fingers apart = down, together = up; faster when high
+        const d = this.fingerDist();
+        const p = this.camera.position;
+        const agl = Math.max(p.y - this.heightAt(p.x, p.z), 1);
+        p.y += (this.pinch - d) * (0.3 + agl / 200);
+        this.pinch = d;
+      }
+    };
+    this._tup = (e) => {
+      if (!this.touches.delete(e.pointerId)) return;
+      this.pinch = this.touches.size === 2 ? this.fingerDist() : 0;
+    };
     window.addEventListener('keydown', this._kd);
     window.addEventListener('keyup', this._ku);
     // if the window loses focus we would never see the key-up events: forget all keys
@@ -85,6 +122,15 @@ export class FlightControls {
     document.addEventListener('pointerlockchange', this._pl);
     dom.addEventListener('mousedown', this._md);
     dom.addEventListener('wheel', this._wheel, { passive: true });
+    dom.addEventListener('pointerdown', this._tdown);
+    dom.addEventListener('pointermove', this._tmove);
+    dom.addEventListener('pointerup', this._tup);
+    dom.addEventListener('pointercancel', this._tup);
+  }
+
+  fingerDist() {
+    const [a, b] = [...this.touches.values()];
+    return Math.hypot(b.x - a.x, b.y - a.y);
   }
 
   // True if any key bound to the action `name` is held, e.g. this.key('fwd').
@@ -158,6 +204,11 @@ export class FlightControls {
       // arc upward in the middle of long flights
       const lift = Math.sin(Math.PI * s) * Math.min(a.p0.distanceTo(a.p1) * 0.25, 600);
       cam.position.lerpVectors(a.p0, a.p1, s).y += lift;
+      // phones: stay within the height limit during the flight too (device.js)
+      if (this.maxAgl < Infinity) {
+        const p = cam.position;
+        p.y = Math.min(p.y, this.heightAt(p.x, p.z) + this.maxAgl);
+      }
       cam.quaternion.slerpQuaternions(a.q0, a.q1, Math.min(1, s * 1.4));
       if (k >= 1) {
         this.anim = null;
@@ -189,6 +240,8 @@ export class FlightControls {
     if (this.key('down')) want.y -= 1;
     // normalize: diagonal movement (W + D) should not be faster than straight movement
     if (want.lengthSq() > 0) want.normalize();
+    // the joystick (touch screens): pushed halfway = half speed
+    want.addScaledVector(fwd, -this.stick.y).addScaledVector(right, this.stick.x);
     // speed also scales gently with height above ground
     const agl = Math.max(cam.position.y - this.heightAt(cam.position.x, cam.position.z), 1);
     const sp = this.speed * (this.key('boost') ? 4 : 1) * THREE.MathUtils.clamp(0.6 + agl / 400, 0.6, 3);
@@ -206,8 +259,9 @@ export class FlightControls {
     const p = this.camera.position;
     p.x = THREE.MathUtils.clamp(p.x, -this.bounds, this.bounds);
     p.z = THREE.MathUtils.clamp(p.z, -this.bounds, this.bounds);
-    p.y = Math.min(p.y, 9000);
-    const g = this.heightAt(p.x, p.z) + 4;
+    const ground = this.heightAt(p.x, p.z);
+    p.y = Math.min(p.y, 9000, ground + this.maxAgl);
+    const g = ground + 4;
     if (p.y < g) { p.y = g; if (this.vel.y < 0) this.vel.y = 0; }
   }
 
@@ -219,6 +273,10 @@ export class FlightControls {
     document.removeEventListener('pointerlockchange', this._pl);
     this.dom.removeEventListener('mousedown', this._md);
     this.dom.removeEventListener('wheel', this._wheel);
+    this.dom.removeEventListener('pointerdown', this._tdown);
+    this.dom.removeEventListener('pointermove', this._tmove);
+    this.dom.removeEventListener('pointerup', this._tup);
+    this.dom.removeEventListener('pointercancel', this._tup);
     this.orbit.dispose();
     this.earth.dispose();
   }

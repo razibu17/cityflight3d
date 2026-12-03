@@ -103,6 +103,8 @@ export function createFountainMaterial() {
         col += vec3(1.0, 0.96, 0.88) * uNight * (0.45 - 0.25 * vH);
         gl_FragColor = vec4(col, a);
         #include <fog_fragment>
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }`,
     transparent: true,
     depthWrite: false,

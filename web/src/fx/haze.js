@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { VIEW_LIMIT } from '../device.js';
 
 /**
  * Aerial-perspective haze: replaces three's FogExp2 with exponential height fog.
@@ -52,6 +53,8 @@ THREE.ShaderChunk.fog_fragment = /* glsl */`
     float fogH = exp(-max(cameraPosition.y, 0.0) * fogB) * (abs(fogDy) > 1e-4 ? (1.0 - exp(-fogDy)) / fogDy : 1.0);
     // Beer-Lambert law: the fraction of light scattered away grows with distance
     float fogFactor = 1.0 - exp(-fogDensity * fogDist * fogH);
+    ${VIEW_LIMIT ? `// limited view (phones, device.js): fully hazed before the end of the drawn area
+    fogFactor = max(fogFactor, smoothstep(${(VIEW_LIMIT * 0.35).toFixed(1)}, ${(VIEW_LIMIT * 0.95).toFixed(1)}, fogDist));` : ''}
   #else
     float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
   #endif

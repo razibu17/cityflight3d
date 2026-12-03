@@ -121,6 +121,8 @@ export function createWaterMaterial(normalTex, extraUniforms = {}) {
         col = mix(col, vec3(0.82, 0.85, 0.84), foam);
         gl_FragColor = vec4(col, 1.0);
         #include <fog_fragment>
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }`,
     fog: true,
   });

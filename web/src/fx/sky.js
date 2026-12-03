@@ -91,7 +91,13 @@ export function createSkyDome(radius = 80000) {
     fragmentShader: /* glsl */`
       ${SKY_GLSL}
       varying vec3 vDir;
-      void main() { gl_FragColor = vec4(skyColor(normalize(vDir), 1.0), 1.0); }`,
+      void main() {
+        gl_FragColor = vec4(skyColor(normalize(vDir), 1.0), 1.0);
+        // tone mapping + screen colours when drawn straight to the screen (Low quality);
+        // with post-processing these lines do nothing (OutputPass does it)
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
     side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false,
   });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 48, 24), mat);

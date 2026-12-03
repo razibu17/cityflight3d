@@ -23,7 +23,9 @@ import { byteLinear } from '../data.js';
 //  they look right on the skyline too (see box_gap() in tools/sb3d.py).
 // =============================================================================
 
-const LOAD_DIST = 1300, UNLOAD_DIST = 1700; // metres from the camera to the chunk centre
+let LOAD_DIST = 1300, UNLOAD_DIST = 1700; // metres from the camera to the chunk centre
+/** Low quality loads the real buildings in a smaller circle (main.js, setupComposer). */
+export function setDetailedRange(low) { LOAD_DIST = low ? 900 : 1300; UNLOAD_DIST = low ? 1200 : 1700; }
 const MAX_PARALLEL = 2;                     // downloads at the same time (keep the page smooth)
 
 export class DetailedBuildings {

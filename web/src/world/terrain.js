@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { touchOnly } from '../device.js';
 
 // Adds fine detail to the ground: the ground.jpg texture is only 2 m per
 // pixel, which looks blurry close up. We multiply it by a noise texture
@@ -87,8 +88,10 @@ export function groundDetailPart(weightsTex, tex) {
 // painted on them climbs the slope in teeth. The coarse mesh is not drawn
 // inside the patch (shader above); the patch's border follows the coarse mesh
 // exactly, so no crack shows.
-const PATCH = 320;      // cells (1280 m); a multiple of every step used
-const PATCH_MOVE = 160; // m: re-centre the patch when the camera is this far from its centre
+// Phones (device.js) get a patch half as wide: a quarter of the work each time
+// it moves, which otherwise makes fast flights stutter there.
+const PATCH = touchOnly ? 160 : 320;      // cells (1280 m, 640 m on phones); a multiple of every step used
+const PATCH_MOVE = touchOnly ? 80 : 160;  // m: re-centre the patch when the camera is this far from its centre
 
 export function buildTerrain(meta, hf, groundTex, noise) {
   const { cols, rows, res, x0, z0 } = hf;
@@ -116,18 +119,43 @@ export function buildTerrain(meta, hf, groundTex, noise) {
   g.setIndex(new THREE.BufferAttribute(idx, 1));
   g.computeVertexNormals();
   // computeVertexNormals (above): which way each vertex faces, needed for lighting
-  // (slopes facing the sun are brighter). The bounding sphere lets three.js skip
-  // objects that are outside the camera's view ("frustum culling").
-  g.computeBoundingSphere();
+  // (slopes facing the sun are brighter).
 
   groundTex.colorSpace = THREE.SRGBColorSpace;
   // anisotropic filtering keeps the ground sharp when seen at a low angle
   groundTex.anisotropy = 8;
   const mat = new THREE.MeshStandardMaterial({ map: groundTex, roughness: 0.96, metalness: 0 });
   patchDetail(mat, noise, 1);
-  const mesh = new THREE.Mesh(g, mat);
-  mesh.receiveShadow = true;
-  mesh.matrixAutoUpdate = false;
+  // The mesh is cut into square TILES of TILE x TILE grid squares. They all
+  // share the same vertices (position, uv, normal); each tile only has its own
+  // list of triangles (index) and its own bounding sphere. three.js then skips
+  // the tiles outside the camera's view ("frustum culling"), including those
+  // beyond the camera's far distance: on phones (short view, device.js) most
+  // of the city's ground is not drawn at all.
+  const mesh = new THREE.Group();
+  const TILE = 128;
+  for (let ti = 0; ti < nr - 1; ti += TILE) for (let tj = 0; tj < nc - 1; tj += TILE) {
+    const i1 = Math.min(ti + TILE, nr - 1), j1 = Math.min(tj + TILE, nc - 1);
+    const tidx = new Uint32Array((i1 - ti) * (j1 - tj) * 6);
+    let lo = Infinity, hi = -Infinity, t = 0;
+    for (let i = ti; i < i1; i++) {
+      // the rows of the full index are in the same order: copy this tile's part of each row
+      tidx.set(idx.subarray((i * (nc - 1) + tj) * 6, (i * (nc - 1) + j1) * 6), t);
+      t += (j1 - tj) * 6;
+      for (let j = tj; j <= j1; j++) { const y = pos[3 * (i * nc + j) + 1]; if (y < lo) lo = y; if (y > hi) hi = y; }
+    }
+    const tg = new THREE.BufferGeometry();
+    for (const name of ['position', 'uv', 'normal', 'aFine']) tg.setAttribute(name, g.attributes[name]);
+    tg.setIndex(new THREE.BufferAttribute(tidx, 1));
+    const ax = x0 + tj * step * res, bx = x0 + j1 * step * res, az = z0 + ti * step * res, bz = z0 + i1 * step * res;
+    const box = new THREE.Box3(new THREE.Vector3(ax, lo, az), new THREE.Vector3(bx, hi, bz));
+    tg.boundingBox = box;
+    tg.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+    const tile = new THREE.Mesh(tg, mat);
+    tile.receiveShadow = true;
+    tile.matrixAutoUpdate = false;
+    mesh.add(tile);
+  }
 
   // The far terrain is lowered under the city, so this 'curtain' hides the gap at the city's edge.
   // skirt: vertical strip along the border, down 80 m
@@ -155,11 +183,11 @@ export function buildTerrain(meta, hf, groundTex, noise) {
 
   const coarseAt = makeMeshHeight(hf, step, nc, nr);
   uPatch.value.set(0, 0, 0, 0);
-  if (step === 1) return { mesh, skirt, fine: null, update() {}, heightAt: coarseAt };
+  if (step === 1) return { mesh, material: mat, skirt, fine: null, update() {}, heightAt: coarseAt };
   const fine = finePatch(hf, step, nc, nr, coarseAt, R, mat);
   // Near the camera the fine patch is drawn: things standing on the ground use
   // the 4 m grid. Far away they may be up to a metre off the coarse mesh: invisible from there.
-  return { mesh, skirt, fine: fine.mesh, update: fine.update, heightAt: makeMeshHeight(hf, 1, hf.cols, hf.rows) };
+  return { mesh, material: mat, skirt, fine: fine.mesh, update: fine.update, heightAt: makeMeshHeight(hf, 1, hf.cols, hf.rows) };
 }
 
 /** The fine 4 m terrain patch around the camera (see PATCH above). */

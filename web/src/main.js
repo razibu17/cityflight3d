@@ -25,13 +25,14 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 
 import { loadJSON, loadGzBin, loadGzJSON, unpackGrid, unpackSurface, HeightField } from './data.js';
+import { touchOnly, VIEW_LIMIT, MAX_AGL } from './device.js';
 import { HAZE_DENSITY } from './fx/haze.js';
 import { atmoUniforms, createSkyDome, applyTimeOfDay } from './fx/sky.js';
 import { makeFacadeTextures, makeNoiseTexture, makeGroundDetailTextures } from './world/textures.js';
 import { createBuildingMaterials, buildChunk } from './world/buildings.js';
 import { buildTerrain, buildFar, setTerrainParts, groundDetailPart } from './world/terrain.js';
 import { createWaterMaterial, buildWater, buildLakePlane } from './world/water.js';
-import { buildTrees, updateTrees } from './world/trees.js';
+import { buildTrees, updateTrees, setTreeRange } from './world/trees.js';
 import { buildBridges } from './world/bridges.js';
 import { createFountainMaterial, buildFountain } from './world/fountain.js';
 import { RoadDetail } from './world/roads.js';
@@ -40,9 +41,10 @@ import { LakeReflection } from './fx/reflection.js';
 import { StreetLamps } from './world/lamps.js';
 import { CityLife } from './world/movers.js';
 import { Vines } from './world/vines.js';
-import { DetailedBuildings } from './world/detailed.js';
+import { DetailedBuildings, setDetailedRange } from './world/detailed.js';
 import { Labels } from './ui/labels.js';
 import { FlightControls } from './controls/flight.js';
+import { setupJoystick } from './ui/joystick.js';
 
 // The cities offered in the start menu (ids must match tools/cities.json).
 const CITIES = [
@@ -83,11 +85,14 @@ const scene = new THREE.Scene();
 // The haze. Its maths is replaced in fx/haze.js; its colour is set by the time of day.
 scene.fog = new THREE.FogExp2(0xd8c0a0, HAZE_DENSITY);
 // 55 deg field of view; draw from 2 m (near) to 90 km (far).
+// Phones (device.js): only to a bit beyond VIEW_LIMIT; the GPU then skips
+// everything farther away, and the haze hides the edge.
 // (the main camera also sees layer 2, used for small objects the lake reflection skips)
-const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 2, 90000);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 2, VIEW_LIMIT ? VIEW_LIMIT * 1.1 : 90000);
 camera.layers.enable(2);
 
 const sky = createSkyDome();
+if (VIEW_LIMIT) sky.scale.setScalar(VIEW_LIMIT / 80000); // keep the sky inside the shorter view
 sky.userData.noAO = true;
 scene.add(sky);
 // The sun: a directional light (parallel rays) that casts shadows. Its
@@ -141,11 +146,30 @@ const fountainMat = createFountainMaterial();
 //   Bloom : bright things (sun reflections, lit windows) glow softly
 //   Output: tone mapping + conversion to screen colours
 // Rebuilt whenever the quality setting changes.
-let composer, gtao, bloom, quality = 'medium';
+//
+// The starting quality: the user's own choice if they made one (remembered by
+// the browser), otherwise a guess from the device. Phones, tablets and
+// integrated graphics (Intel, phone GPUs, software rendering) start on Low;
+// other computers on Medium. High is never chosen automatically.
+// touchOnly = a touch screen and no mouse (phones, most tablets), see device.js.
+function detectQuality() {
+  if (touchOnly) return 'low';
+  const gl = renderer.getContext();
+  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  const gpu = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  return /Intel|Mali|Adreno|PowerVR|Apple GPU|SwiftShader|llvmpipe|Microsoft Basic/i.test(gpu || '') ? 'low' : 'medium';
+}
+const savedQuality = localStorage.getItem('cityflight.quality');
+let userQuality = ['high', 'medium', 'low'].includes(savedQuality); // false = chosen automatically
+let composer = null, gtao, bloom, quality = userQuality ? savedQuality : detectQuality();
+// renderScale < 1 draws fewer pixels when the frame rate is too low (see adaptQuality)
+let renderScale = 1;
 function setupComposer() {
   // pixel ratio: render at higher resolution on high-DPI screens (costs GPU time)
-  const pr = { high: Math.min(devicePixelRatio, 2), medium: Math.min(devicePixelRatio, 1.5), low: 1 }[quality];
+  const pr = { high: Math.min(devicePixelRatio, 2), medium: Math.min(devicePixelRatio, 1.5), low: 1 }[quality] * renderScale;
   renderer.setPixelRatio(pr);
+  setDetailedRange(quality === 'low'); // smaller circle of real 3D buildings
+  setTreeRange(quality === 'low');     // simpler trees closer to the camera
   renderer.shadowMap.enabled = quality !== 'low';
   const size = quality === 'high' ? 4096 : 2048;
   if (sun.shadow.mapSize.x !== size) {
@@ -154,19 +178,23 @@ function setupComposer() {
   }
   scene.traverse((o) => { if (o.material) [].concat(o.material).forEach((m) => (m.needsUpdate = true)); });
   if (composer) composer.dispose();
+  composer = gtao = bloom = null;
+  // Low: no post-processing at all. The scene is drawn straight to the screen,
+  // which is already antialiased and tone-mapped by the renderer itself. This
+  // saves the large off-screen image and a full-screen pass: a lot on weak GPUs.
+  if (quality === 'low') return;
   // Antialiasing: `antialias: true` on the renderer only smooths drawing straight to
   // the screen. With post-processing, the scene is first drawn into an off-screen
   // "render target", so that target must be multisampled itself (samples = 4:
   // each pixel stores 4 coverage samples, giving smooth edges). HalfFloat keeps
   // the bright HDR values (sun reflections) for bloom and tone mapping.
   const target = new THREE.WebGLRenderTarget(innerWidth * pr, innerHeight * pr, {
-    type: THREE.HalfFloatType, samples: quality === 'low' ? 2 : 4,
+    type: THREE.HalfFloatType, samples: 4,
   });
   composer = new EffectComposer(renderer, target);
   composer.setPixelRatio(pr);
   composer.setSize(innerWidth, innerHeight);
   composer.addPass(new RenderPass(scene, camera));
-  gtao = bloom = null;
   if (quality === 'high') {
     gtao = new GTAOPass(scene, camera, innerWidth, innerHeight);
     gtao.updateGtaoMaterial({ radius: 7, distanceExponent: 1.5, thickness: 6, scale: 1.1, samples: 12 });
@@ -177,20 +205,19 @@ function setupComposer() {
     gtao.overrideVisibility = () => { ov(); scene.traverse((o) => { if (o.userData.noAO) o.visible = false; }); };
     composer.addPass(gtao);
   }
-  if (quality !== 'low') {
-    bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.18, 0.5, 0.92);
-    composer.addPass(bloom);
-  }
+  bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.18, 0.5, 0.92);
+  composer.addPass(bloom);
   composer.addPass(new OutputPass());
 }
 setupComposer();
+$('quality').value = quality;
 
 // When the window is resized, update the camera's aspect ratio and all render targets.
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
-  composer.setSize(innerWidth, innerHeight);
+  if (composer) composer.setSize(innerWidth, innerHeight);
   labelRenderer.setSize(innerWidth, innerHeight);
   lakeRefl.setSize(innerWidth, innerHeight);
 });
@@ -284,7 +311,8 @@ async function loadCity(id) {
 
   setProgress(0.65, 'Building terrain…'); await nextFrame();
   const terr = buildTerrain(meta, terrainHF, d.ground, noise);
-  group.add(terr.mesh, terr.skirt, buildFar(meta, d.far, d.farTex, noise));
+  const far = buildFar(meta, d.far, d.farTex, noise);
+  group.add(terr.mesh, terr.skirt, far);
   if (terr.fine) group.add(terr.fine); // the fine 4 m terrain around the camera (see terrain.js)
   // sharp roads near the camera (see world/roads.js)
   // Extra code for the terrain shader (see setTerrainParts in world/terrain.js),
@@ -296,8 +324,8 @@ async function loadCity(id) {
     parts.push(roads.terrainPart(d.groundBase));
   }
   if (d.groundDetail) parts.push(groundDetailPart(d.groundDetail, groundDetailTex));
-  setTerrainParts(terr.mesh.material, noise, parts);
-  farShadow.patchMaterial(terr.mesh.material);
+  setTerrainParts(terr.material, noise, parts);
+  farShadow.patchMaterial(terr.material);
   const water = buildWater(d.water, waterMat);
   const waterMeshes = []; // hidden while rendering the lake reflection
   if (water) { water.userData.noAO = true; group.add(water); waterMeshes.push(water); }
@@ -362,7 +390,7 @@ async function loadCity(id) {
   labels.setEnabled($('showLabels').checked);
   scene.add(group);
 
-  world = { id, meta, group, surface, farHF, labels, terrainHF, trees, bchunks, roads, groundDetail: d.groundDetail, waterMeshes, lamps, life, terr, detailed, vines };
+  world = { id, meta, group, surface, farHF, labels, terrainHF, trees, bchunks, roads, groundDetail: d.groundDetail, waterMeshes, lamps, life, terr, detailed, vines, far };
   controls.bounds = f.half * 0.75;
 
   // landmark list
@@ -388,6 +416,7 @@ async function loadCity(id) {
   $('hud').style.display = 'block';
   $('clickhint').style.opacity = 1;
   setTimeout(() => { $('clickhint').style.opacity = 0; }, 7000);
+  adapt.wait = 5; adapt.slow = 0;
   // put the city in the URL (#lausanne): reloading the page reopens it
   history.replaceState(null, '', `#${id}`);
 }
@@ -428,6 +457,7 @@ function resetView() {
   controls.lookAt(new THREE.Vector3().fromArray(s.target));
   controls.setMode(navMode); // back to the chosen navigation (Flight or Earth)
   $('btnOrbit').textContent = 'Orbit (O)';
+  modeUI();
 }
 
 // Fly to a landmark: approach from the current direction, end up 320 m away
@@ -503,7 +533,14 @@ controls.onLockChange = (locked) => {
 
 $('time').addEventListener('input', (e) => setTime(+e.target.value));
 $('clouds').addEventListener('input', (e) => { atmoUniforms.uCloudCover.value = +e.target.value; });
-$('quality').addEventListener('change', (e) => { quality = e.target.value; setupComposer(); });
+$('quality').addEventListener('change', (e) => {
+  quality = e.target.value;
+  userQuality = true; // the user's choice: remembered, and never lowered automatically
+  localStorage.setItem('cityflight.quality', quality);
+  renderScale = 1;
+  setupComposer();
+  e.target.blur();
+});
 $('showLabels').addEventListener('change', (e) => world && world.labels.setEnabled(e.target.checked));
 $('btnReset').addEventListener('click', () => world && resetView());
 $('btnOrbit').addEventListener('click', () => toggleOrbit());
@@ -519,21 +556,42 @@ function toggleOrbit() {
   // orbit, or back to the chosen navigation
   controls.setMode(controls.mode === 'orbit' ? navMode : 'orbit', groundPointAhead());
   $('btnOrbit').textContent = controls.mode === 'orbit' ? 'Back (O)' : 'Orbit (O)';
+  modeUI();
 }
 
 // The two ways to move around: 'fly' (WASD + mouse look) or 'earth' (drag the
 // map like in Google Earth, see controls/earth.js). The choice is remembered
 // by the browser (localStorage) for the next visit.
+// On a touch screen without a mouse, Flight uses the on-screen joystick
+// (ui/joystick.js) and one finger to look around; Earth uses finger gestures.
+if (touchOnly) {
+  $('nav').querySelector('option[value="fly"]').textContent = 'Flight (joystick)';
+  $('nav').querySelector('option[value="earth"]').textContent = 'Earth (drag the map)';
+  setupJoystick($('stick'), $('knob'), controls);
+  controls.maxAgl = MAX_AGL; // limited view: stay low (device.js)
+}
 let navMode = localStorage.getItem('cityflight.nav') === 'earth' ? 'earth' : 'fly';
+// Show the parts of the interface that belong to the current mode.
+function modeUI() {
+  const m = controls.mode;
+  $('compass').style.display = m === 'earth' ? '' : 'none';
+  $('stick').style.display = touchOnly && m === 'fly' ? '' : 'none';
+}
 function setNav(mode) {
   navMode = mode;
   localStorage.setItem('cityflight.nav', mode);
   $('nav').value = mode;
-  $('helpFly').style.display = mode === 'fly' ? '' : 'none';
-  $('helpEarth').style.display = mode === 'earth' ? '' : 'none';
-  $('clickhint').textContent = mode === 'fly' ? 'Click to look around · WASD to fly'
+  $('helpFly').style.display = mode === 'fly' && !touchOnly ? '' : 'none';
+  $('helpEarth').style.display = mode === 'earth' && !touchOnly ? '' : 'none';
+  $('helpStick').style.display = mode === 'fly' && touchOnly ? '' : 'none';
+  $('helpTouch').style.display = mode === 'earth' && touchOnly ? '' : 'none';
+  $('clickhint').textContent = touchOnly
+    ? (mode === 'fly' ? 'Joystick to fly · drag to look around · pinch to go up or down'
+      : 'Drag to move · pinch to zoom · twist to turn · two fingers up/down to tilt')
+    : mode === 'fly' ? 'Click to look around · WASD to fly'
     : 'Drag to move the map · right-drag to turn · wheel to zoom';
   if (world && controls.mode !== 'orbit') controls.setMode(mode, groundPointAhead());
+  modeUI();
 }
 setNav(navMode);
 $('nav').addEventListener('change', (e) => { setNav(e.target.value); e.target.blur(); });
@@ -545,10 +603,22 @@ function setFolded(folded) {
   $('btnFold').textContent = folded ? '▸' : '▾';
   localStorage.setItem('cityflight.sideFolded', folded ? '1' : '0');
 }
-setFolded(localStorage.getItem('cityflight.sideFolded') === '1');
+// phones start folded (small screen), unless the user unfolded it before
+const savedFold = localStorage.getItem('cityflight.sideFolded');
+setFolded(savedFold === null ? touchOnly : savedFold === '1');
 $('sideHead').addEventListener('click', () => {
   setFolded(!$('side').classList.contains('folded'));
   $('btnFold').blur(); // so Space (flying up) doesn't press the button again
+});
+
+// The compass (Earth navigation): its needle points north; a tap turns the
+// view back to "north up, looking straight down" (the U key).
+$('compass').addEventListener('click', () => { if (controls.mode === 'earth') controls.earth.topDown(); });
+// The "?" button shows the help panel on small screens (hidden there by the CSS).
+$('btnHelp').addEventListener('click', () => { document.body.classList.toggle('showHelp'); $('btnHelp').blur(); });
+// the centre hint disappears at the first touch
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'touch') $('clickhint').style.opacity = 0;
 });
 
 // Keyboard shortcuts: O orbit, R reset, L labels, T/G time.
@@ -618,7 +688,7 @@ function fail(err) {
 // building chunks beyond the haze distance are hidden (they would be ~70% haze anyway)
 // Building chunks far away are hidden: beyond ~10 km they would be mostly
 // haze anyway, and not drawing them keeps the frame rate high.
-const CHUNK_DIST = { high: 14000, medium: 10000, low: 6500 };
+const CHUNK_DIST = { high: 14000, medium: 10000, low: VIEW_LIMIT || 6500 };
 function cullChunks() {
   const p = camera.position, lim = CHUNK_DIST[quality] + p.y * 2;
   for (const c of world.bchunks) {
@@ -626,6 +696,48 @@ function cullChunks() {
     const v = !c.replaced && Math.hypot(c.center.x - p.x, c.center.z - p.z) < lim;
     if (c.meshes[0].visible !== v) c.meshes.forEach((m) => { m.visible = v; });
   }
+}
+
+// ---------------------------------------------------------------- automatic quality
+// If the frame rate stays low (under 25 frames per second, measured over 3 s,
+// twice in a row), first draw fewer pixels (render scale 1 -> 0.85 -> 0.7 ->
+// 0.6), then go down one quality level, unless the user chose the level
+// themselves. The quality is never raised automatically, to avoid going back
+// and forth. The first 5 s after loading a city are not measured (downloads).
+// (Real time from performance.now(): the frame loop's dt is capped at 0.1 s,
+// which would make the 3 s last much longer on a very slow machine.)
+const adapt = { t0: 0, frames: 0, slow: 0, wait: 5, until: 0 };
+function adaptQuality() {
+  const now = performance.now() / 1000;
+  if (document.hidden || now < adapt.until) { adapt.t0 = now; adapt.frames = 0; return; }
+  if (adapt.wait > 0) { adapt.until = now + adapt.wait; adapt.wait = 0; return; }
+  adapt.frames++;
+  if (now - adapt.t0 < 3) return;
+  const fps = adapt.frames / (now - adapt.t0);
+  adapt.t0 = now; adapt.frames = 0;
+  adapt.slow = fps < 25 ? adapt.slow + 1 : 0;
+  if (adapt.slow < 2) return;
+  adapt.slow = 0;
+  if (renderScale > 0.65) {
+    renderScale = Math.max(0.6, renderScale - 0.15);
+    setupComposer();
+  } else if (!userQuality && quality !== 'low') {
+    quality = quality === 'high' ? 'medium' : 'low';
+    renderScale = 1;
+    setupComposer();
+    $('quality').value = quality;
+    toast(`Quality lowered to ${quality === 'low' ? 'Low' : 'Medium'}: change it in Settings`);
+  }
+  adapt.wait = 2; // let the new settings settle
+}
+
+// A short message at the top of the screen, gone after 4 s.
+let toastTimer = 0;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.remove('on'), 4000);
 }
 
 // ---------------------------------------------------------------- loop
@@ -649,6 +761,15 @@ function frame() {
     world.terr.update(camera); // move the fine terrain patch along
     if (world.roads) world.roads.update(camera); // re-draw the sharp road textures when needed
     cullChunks();
+    if (VIEW_LIMIT) {
+      // phones: the far terrain (80 km) is only needed near the city's edge
+      const p = camera.position, R = world.meta.rect;
+      world.far.visible = Math.min(p.x - R.x0, R.x1 - p.x, p.z - R.z0, R.z1 - p.z) < VIEW_LIMIT;
+    }
+    if (controls.mode === 'earth') { // turn the compass needle with the view
+      const yaw = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ').y;
+      $('needle').style.transform = `rotate(${yaw}rad)`;
+    }
     world.labels.update(camera, innerWidth, innerHeight, dt);
     frames++; statT += dt;
     if (statT > 0.5) {
@@ -667,7 +788,9 @@ function frame() {
   } else lakeRefl.disable();
   // the shared clock that animates water and fountain
   atmoUniforms.uTime.value += dt;
-  composer.render(dt);
+  if (composer) composer.render(dt);
+  else renderer.render(scene, camera); // Low: straight to the screen
+  if (world) adaptQuality();
   labelRenderer.render(scene, camera);
 }
 frame();

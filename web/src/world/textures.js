@@ -28,7 +28,8 @@ export function makeFacadeTextures(renderer, floorH) {
   const pxm = fl / floorH; // pixels per metre (vertical)
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const e = document.createElement('canvas'); e.width = W; e.height = H;
-  const g = c.getContext('2d'), ge = e.getContext('2d');
+  // willReadFrequently: speckle() reads the pixels back many times (keeps the canvas in memory, not on the GPU)
+  const g = c.getContext('2d', { willReadFrequently: true }), ge = e.getContext('2d');
   const r = rng(12345);
   ge.fillStyle = '#000'; ge.fillRect(0, 0, W, H);
 

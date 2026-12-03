@@ -85,6 +85,8 @@ run.bat
 
 `run.bat` starts a small local web server (`web\serve.py`) and opens http://127.0.0.1:8766/ (the first version uses port 8765, so both can run at the same time). You need a recent Chrome, Edge or Firefox with WebGL2. You don't need Node.js: three.js (r170) is included in `web/vendor/three`.
 
+To try the app on a phone or tablet on the same Wi-Fi, start it with `run.bat --lan`: it prints the address to open on the phone (for example `http://192.168.1.20:8766/`). Windows may ask whether Python may accept connections on the private network: allow it.
+
 Downloads are cached in `tools/cache/`, so rebuilding a city after changing the code is fast. The swissBUILDINGS3D pieces of each city are kept there too (`tools/cache/sb3d_pieces/`): the first build of a city reads them from the database (about 12 minutes with the national file), and later builds take seconds for this step. You can delete that folder at any time; it is rebuilt when needed. To refresh the map data, download a newer `.pbf` and run `extract_osm.py` again.
 
 If you skip step 2, `build_city.py` falls back to querying the public Overpass servers in small tiles. This works but is slow, and they are often overloaded.
@@ -274,7 +276,11 @@ cityflight/
 | L | labels on/off |
 | Click a label, or use the *Landmark* list | fly to it |
 
-The Quality setting goes from Low (no shadows) through Medium (shadows + bloom) to High, which adds ambient occlusion and the city's reflection in the lake. High is meant for strong graphics cards: in my tests it ran at 30–40 fps in the big lake cities, against 60 fps in Medium.
+The Quality setting goes from Low (no shadows, no post-processing, real 3D buildings and detailed trees in a smaller circle) through Medium (shadows + bloom) to High, which adds ambient occlusion and the city's reflection in the lake. High is meant for strong graphics cards: in my tests it ran at 30–40 fps in the big lake cities, against 60 fps in Medium.
+
+The first visit picks the quality from the device: Low on phones, tablets and integrated graphics (Intel, phone GPUs), Medium otherwise. If the frame rate stays under 25 fps, the app first draws fewer pixels, then goes down one level (a message says so). A level chosen in the menu is remembered and never lowered automatically.
+
+On a touch screen (phones, tablets), Flight uses an on-screen joystick: push the disk to fly, drag elsewhere to look around, pinch to go up or down. To keep the frame rate up, phones see at most 3 km (the haze closes in) and stay below 400 m above the ground. The Earth navigation is also available in Settings: drag to move the map, pinch to zoom, twist to turn, two fingers up or down to tilt, double tap to zoom in. The compass in the bottom right corner turns the view back to north up, looking straight down (U key with a keyboard).
 
 The Clouds slider sets the cloud cover. At night, street lamps light up the streets and windows light up at random.
 

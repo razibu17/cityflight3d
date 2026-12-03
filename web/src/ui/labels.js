@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { VIEW_LIMIT } from '../device.js';
 
 // Landmark labels: priority/distance filter, occlusion by ray-marching the surface grid
 // (terrain + roofs), and screen-space decluttering.
@@ -15,6 +16,9 @@ export class Labels {
   constructor(list, surface, onClick) {
     this.surface = surface;
     this.group = new THREE.Group();
+    // small screens (phones): fewer labels, so the city isn't covered with text
+    const small = innerWidth < 700 ? 0.6 : 1;
+    this.small = small < 1;
     this.items = list.map((l) => {
       const el = document.createElement('div');
       el.className = 'lbl' + (l.k === 'place' ? ' place' : '');
@@ -30,7 +34,7 @@ export class Labels {
       this.group.add(obj);
       // rough width in pixels at font size 17, used for overlap tests (measuring real text sizes would be slow)
       const w = l.n.length * 8.5 + 22;
-      return { l, el, span, obj, w, on: false, maxD: MAX_DIST[Math.min(l.p, 5)] * (l.k === 'place' ? 1.3 : 1) };
+      return { l, el, span, obj, w, on: false, maxD: Math.min(MAX_DIST[Math.min(l.p, 5)] * (l.k === 'place' ? 1.3 : 1) * small, VIEW_LIMIT * 0.7 || Infinity) };
     });
     this.enabled = true;
     this._t = 0;
@@ -86,12 +90,12 @@ export class Labels {
     let shown = 0;
     for (const it of cand) {
       // font size: 19 px close by, shrinking to 13 px far away
-      const fs = THREE.MathUtils.clamp(19 - it.d / 450, 13, 19) * (it.l.k === 'place' ? 1.1 : 1);
+      const fs = THREE.MathUtils.clamp(19 - it.d / 450, 13, 19) * (it.l.k === 'place' ? 1.1 : 1) * (this.small ? 0.75 : 1);
       const w = it.w * fs / 17, h = fs + 8;
       // the label's screen rectangle [left, top, right, bottom]
       const r = [it.sx - w / 2, it.sy - h, it.sx + w / 2, it.sy];
-      // 'Decluttering': show at most 16 labels, and never one overlapping an already placed label.
-      let ok = shown < 16 && !placed.some((q) => r[0] < q[2] + 4 && r[2] > q[0] - 4 && r[1] < q[3] + 2 && r[3] > q[1] - 2);
+      // 'Decluttering': show at most 16 labels (8 on a phone), and never one overlapping an already placed label.
+      let ok = shown < (this.small ? 8 : 16) && !placed.some((q) => r[0] < q[2] + 4 && r[2] > q[0] - 4 && r[1] < q[3] + 2 && r[3] > q[1] - 2);
       if (ok && this.occluded(cam, it.obj.position)) ok = false;
       it.obj.visible = true;
       if (ok) {

@@ -16,3 +16,11 @@
 
 # JavaScript modules are only run with a JavaScript type
 AddType text/javascript .js .mjs
+
+# The code is small and changes with every update: browsers must always check
+# it, otherwise a browser may mix new and old .js files and the app fails.
+<FilesMatch "\.(js|html)$">
+  <IfModule mod_headers.c>
+    Header set Cache-Control "no-cache"
+  </IfModule>
+</FilesMatch>
