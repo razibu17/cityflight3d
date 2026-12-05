@@ -266,6 +266,7 @@ def read_buildings(paths, city, base_alt, cache_file=None):
         shapes.append(shapely.union_all(parts).buffer(0.5) if parts else Polygon())
     tree = shapely.STRtree(shapes) if shapes else None
     joined = alone = 0
+    lonely = {}  # uid -> the pieces of that entry that fit no footprint
     for key, uid, kind, pieces, year in loose:
         c = np.vstack([poly[0] for poly in pieces]).mean(axis=0)
         hits = tree.query(shapely.Point(c[0], c[1]), predicate="within") if tree is not None else []
@@ -273,17 +274,27 @@ def read_buildings(paths, city, base_alt, cache_file=None):
             # several candidates (rare): take the smallest footprint, the most specific one
             target = ids[min(hits, key=lambda k: shapes[k].area)]
             joined += 1
+            _add(blds[target], key, pieces)
+            if key == "roofs":
+                blds[target]["roof_kinds"].add(kind)
+                blds[target]["year"] = max(blds[target]["year"], year)
         else:
-            # No footprint below it: group it with the other pieces of the same entry
-            # that lie in the same 50 m cell. (Grouping by entry alone would merge
-            # pieces lying kilometres apart into one huge, very tall "building".)
-            target = f"loose:{uid}:{int(c[0] // 50)}_{int(c[1] // 50)}"
-            blds.setdefault(target, {"kind": kind, "roofs": [], "walls": [], "floors": [], "roof_kinds": set(), "year": 0})
+            lonely.setdefault(uid, []).append((key, kind, pieces, year))
             alone += 1
-        _add(blds[target], key, pieces)
-        if key == "roofs":
-            blds[target]["roof_kinds"].add(kind)
-            blds[target]["year"] = max(blds[target]["year"], year)
+    # No footprint below them: the pieces of one entry that touch each other
+    # (seen from above, less than 0.5 m apart) make one building. (Grouping by
+    # entry alone would merge pieces lying kilometres apart into one huge, very
+    # tall "building"; cutting them into 50 m squares, as we did before, cut
+    # single roofs in two, with walls drawn along the cut.)
+    for uid, items in lonely.items():
+        group = _touching([np.vstack([r[:, :2] for poly in pieces for r in poly]) for _, _, pieces, _ in items])
+        for n, (key, kind, pieces, year) in enumerate(items):
+            target = f"loose:{uid}:{group[n]}"
+            blds.setdefault(target, {"kind": kind, "roofs": [], "walls": [], "floors": [], "roof_kinds": set(), "year": 0})
+            _add(blds[target], key, pieces)
+            if key == "roofs":
+                blds[target]["roof_kinds"].add(kind)
+                blds[target]["year"] = max(blds[target]["year"], year)
     log(f"  swissBUILDINGS3D pieces: {len(loose)} without matching floor ({joined} joined by position, {alone} on their own)")
     # keep only buildings inside the city rectangle (by footprint centre)
     out = {}
@@ -302,6 +313,27 @@ def read_buildings(paths, city, base_alt, cache_file=None):
             capped += fill_roofs(b)
     log(f"  swissBUILDINGS3D: {capped} buildings got a missing roof added on top of their walls")
     return out
+
+
+def _touching(point_sets, gap=0.5):
+    """Group shapes that touch: point_sets = the corners (x, y) of each shape.
+    Returns for each shape the number of its group (shapes less than `gap`
+    metres apart, directly or through others, are in the same group)."""
+    n = len(point_sets)
+    if n == 1:
+        return [0]
+    hulls = [shapely.MultiPoint(p).convex_hull for p in point_sets]
+    parent = list(range(n))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    a, b = shapely.STRtree(hulls).query(hulls, predicate="dwithin", distance=gap)
+    for i, j in zip(a, b):
+        parent[root(i)] = root(j)
+    return [root(i) for i in range(n)]
 
 
 def fill_roofs(b):
@@ -550,7 +582,7 @@ def make_records(blds, osm_b, city, el_polygons, parse_num):
 # ----------------------------------------------------------------------------- 3b. detailed meshes
 def _open(ring):
     """Drop the repeated closing point of a ring (first point == last point)."""
-    return ring[:-1] if len(ring) > 3 and np.allclose(ring[0], ring[-1]) else ring
+    return ring[:-1] if len(ring) > 3 and np.abs(ring[0] - ring[-1]).max() < 1e-6 else ring
 
 
 def _triangles(poly):
@@ -610,75 +642,184 @@ def _rgb(c):
     return ((c >> 16) & 255, (c >> 8) & 255, c & 255)
 
 
+# Long roof edges are checked in pieces of at most this length (metres): along
+# one edge, the roof below or the real walls can change (e.g. half of the edge
+# above a lower terrace, half above the street).
+EDGE_STEP = 4.0
+
+
+def _roof_planes(b):
+    """Every roof piece seen from above (a shapely polygon), with the plane its
+    corners lie on: z = a*x + b*y + c (a roof piece is flat). Pieces that are
+    (nearly) vertical have no area seen from above and are left out."""
+    polys, planes, rings3d = [], [], []
+    for poly in b["roofs"]:
+        rings = [_open(r) for r in poly if len(_open(r)) >= 3]
+        if not rings:
+            continue
+        q = Polygon(rings[0][:, :2], [h[:, :2] for h in rings[1:]])
+        if not q.is_valid:
+            q = q.buffer(0)
+        if q.is_empty or q.area < 0.05:
+            continue
+        pts = np.vstack(rings)
+        A = np.column_stack([pts[:, 0], pts[:, 1], np.ones(len(pts))])
+        planes.append(np.linalg.lstsq(A, pts[:, 2], rcond=None)[0])
+        polys.append(q)
+        rings3d.append(rings)
+    return polys, np.array(planes).reshape(-1, 3), rings3d
+
+
+def _wall_profiles(b):
+    """The real walls seen from above, for the wall-top lookup in fill_walls():
+    per wall piece a line (its main direction, seen from above), and all wall
+    edges as (wall number, origin x, y, direction x, y, t0, t1, z0, z1): t =
+    metres along the line, z = height. The top of a wall at a point is the
+    highest of its edges passing over that point (a gable wall is higher in
+    the middle)."""
+    lines, rows = [], []
+    for poly in b["walls"]:
+        r = _open(poly[0])
+        if len(r) < 3:
+            continue
+        xy = r[:, :2]
+        a = xy.mean(axis=0)
+        c = xy - a
+        axis = np.linalg.svd(c, full_matrices=False)[2][0]
+        t = c @ axis
+        if t.max() - t.min() < 0.1:
+            continue
+        k = len(lines)
+        lines.append(LineString([a + t.min() * axis, a + t.max() * axis]))
+        t1, z1 = np.r_[t[1:], t[:1]], np.r_[r[1:, 2], r[:1, 2]]
+        rows.append(np.column_stack([np.full(len(t), k), np.tile([a[0], a[1], axis[0], axis[1]], (len(t), 1)),
+                                     t, t1, r[:, 2], z1]))
+    return lines, (np.vstack(rows) if rows else np.zeros((0, 9)))
+
+
 def fill_walls(b, ground):
-    """Add the walls that swissBUILDINGS3D is missing, edge by edge.
+    """Add the walls that swissBUILDINGS3D is missing, under every roof edge.
 
     swissBUILDINGS3D sometimes has only the roof of a building (no floor, no
     walls: e.g. Le Grand-Chemin 136/138 in Epalinges, built 2020), or walls
     that stop metres below the roof: Route du Village 1a, or only one part of
     a building, like the west wing of the Musee cantonal des Beaux-Arts in
-    Lausanne. Seen close up, such a building is a roof floating in the air, or
-    a box with an open band under the roof.
+    Lausanne. Or a roof stands high above a lower roof of the same building
+    with nothing in between: north of the CHUV in Lausanne, a building under
+    construction when surveyed has its 9 m base with walls, and the 30 m
+    higher roof of the finished building, without walls. Seen close up, such
+    a roof floats in the air, or a box has an open band under its roof.
 
-    So we walk along the outline of the roof (seen from above). Under every
-    edge we look for the real walls there: if they stop more than 1.5 m below
-    the roof edge (or there are none at all), we add a vertical strip from the
-    top of those walls (or from the ground) up to the roof edge. Where the real
-    walls are complete, nothing is added.
+    So we walk along the edges of EVERY roof piece (seen from above), in steps
+    of at most EDGE_STEP metres, and look just outside the edge:
+      - another roof piece about as high or higher there: the edge is inside
+        the roof (two pieces of the same roof, or a taller part whose own
+        walls come down here): nothing to add;
+      - a lower roof there (a terrace step) or none (the ground): a wall must
+        go from there up to the edge. If the real walls under the edge reach
+        less than 1.5 m below it, they are enough; otherwise we add a vertical
+        strip from the top of the real walls (or the lower roof, or the
+        ground) up to the roof edge.
 
-    Returns polygons in the same format as the real wall pieces ([ring], each
-    ring an (n, 3) array), so they are drawn by exactly the same code."""
+    Returns (polygon, outward) pairs: the polygon in the same format as the
+    real wall pieces ([ring], each ring an (n, 3) array), so it is drawn by
+    the same code, and the direction (x, y) it must face (see _faces_in)."""
     if not b["roofs"] or b["kind"] in CANOPY_KINDS:
         return []  # open shelters and carports really have no walls
-    # outline of all roof surfaces together, seen from above
-    parts = []
-    for poly in b["roofs"]:
-        ext = poly[0][:, :2]
-        if len(ext) >= 3:
-            q = Polygon(ext).buffer(0)
-            if q.area > 0.01:
-                parts.append(q)
-    if not parts:
+    polys, planes, rings3d = _roof_planes(b)
+    if not polys:
         return []
-    u = shapely.union_all(parts).buffer(0.05).buffer(-0.05)  # close tiny gaps between triangles
-    # every roof corner, to look up how high the roof is at an outline point
-    rv = np.vstack([r for poly in b["roofs"] for r in poly])
-    # every corner of the real walls, to see how high they go under an edge
-    wv = np.vstack([r for poly in b["walls"] for r in poly]) if b["walls"] else np.zeros((0, 3))
+    # the roof edges, cut into steps: start and end (x, y, z), and the piece they belong to
+    P, Q, K = [], [], []
+    for k, rings in enumerate(rings3d):
+        for r in rings:
+            P.append(r)
+            Q.append(np.r_[r[1:], r[:1]])
+            K.append(np.full(len(r), k))
+    P, Q, K = np.vstack(P), np.vstack(Q), np.concatenate(K)
+    ln = np.hypot(Q[:, 0] - P[:, 0], Q[:, 1] - P[:, 1])
+    ok = ln >= 0.05
+    P, Q, K, ln = P[ok], Q[ok], K[ok], ln[ok]
+    if not len(P):
+        return []
+    n = np.ceil(ln / EDGE_STEP).astype(int)
+    e = np.repeat(np.arange(len(P)), n)  # the edge of each step
+    j = np.arange(len(e)) - np.repeat(np.cumsum(n) - n, n)  # its number along the edge
+    f0, f1 = (j / n[e])[:, None], ((j + 1) / n[e])[:, None]
+    A = P[e] + f0 * (Q[e] - P[e])
+    B = P[e] + f1 * (Q[e] - P[e])
+    own = K[e]
+    d = B[:, :2] - A[:, :2]
+    d /= np.linalg.norm(d, axis=1)[:, None]
+    h = np.column_stack([d[:, 1], -d[:, 0]])  # perpendicular, to the right of the edge
+    mid = (A[:, :2] + B[:, :2]) / 2
+    # which side is outside the edge's own piece?
+    # (5 cm to each side: roof pieces can be very thin slivers)
+    inside_r = np.zeros(len(A), bool)
+    inside_l = np.zeros(len(A), bool)
+    for k, q in enumerate(polys):
+        m = own == k
+        pr, pl = mid[m] + 0.05 * h[m], mid[m] - 0.05 * h[m]
+        inside_r[m] = shapely.contains_xy(q, pr[:, 0], pr[:, 1])
+        inside_l[m] = shapely.contains_xy(q, pl[:, 0], pl[:, 1])
+    keep = inside_r != inside_l  # else: a sliver, or a broken piece
+    out_dir = np.where(inside_l[:, None], h, -h)
+    A, B, own, mid, out_dir = A[keep], B[keep], own[keep], mid[keep], out_dir[keep]
+    if not len(A):
+        return []
+    # the highest OTHER roof piece just outside each edge step (looked for
+    # 0.1 and 0.4 m away: the next piece can be a thin sliver, or a few
+    # centimetres away)
+    below = np.full(len(A), -np.inf)
+    tree = shapely.STRtree(polys)
+    for dist in (0.1, 0.4):
+        probe = mid + dist * out_dir
+        ip, ik = tree.query(shapely.points(probe), predicate="intersects")
+        other = ik != own[ip]
+        ip, ik = ip[other], ik[other]
+        z = planes[ik, 0] * probe[ip, 0] + planes[ik, 1] * probe[ip, 1] + planes[ik, 2]
+        np.maximum.at(below, ip, z)
+    top = np.minimum(A[:, 2], B[:, 2])
+    need = below < top - 1.5  # no roof outside, or one more than 1.5 m lower
+    if not need.any():
+        return []
+    # the real walls under the edge steps that still need one: the top of
+    # every wall piece less than 1.5 m away, at the step's middle
+    lines, W = _wall_profiles(b)
+    idx = np.nonzero(need)[0]
+    wall_top = np.full(len(idx), -np.inf)
+    if lines:
+        wp, wk = shapely.STRtree(lines).query(shapely.points(mid[idx]), predicate="dwithin", distance=1.5)
+        if len(wp):
+            # every (step, edge of a nearby wall) pair
+            first = np.searchsorted(W[:, 0], np.arange(len(lines)))
+            cnt = np.diff(np.r_[first, len(W)])
+            pr = np.repeat(np.arange(len(wp)), cnt[wk])
+            ed = np.repeat(first[wk], cnt[wk]) + (np.arange(len(pr)) - np.repeat(np.cumsum(cnt[wk]) - cnt[wk], cnt[wk]))
+            w, m = W[ed], mid[idx[wp[pr]]]
+            tp = (m[:, 0] - w[:, 1]) * w[:, 3] + (m[:, 1] - w[:, 2]) * w[:, 4]
+            # (a step beyond the wall's ends counts as standing at the nearest end)
+            lo_all = np.full(len(lines), np.inf); hi_all = np.full(len(lines), -np.inf)
+            np.minimum.at(lo_all, W[:, 0].astype(int), np.minimum(W[:, 5], W[:, 6]))
+            np.maximum.at(hi_all, W[:, 0].astype(int), np.maximum(W[:, 5], W[:, 6]))
+            wid = w[:, 0].astype(int)
+            tp = np.clip(tp, lo_all[wid], hi_all[wid])
+            t0, t1, z0, z1 = w[:, 5], w[:, 6], w[:, 7], w[:, 8]
+            span = np.abs(t1 - t0)
+            on = (np.minimum(t0, t1) <= tp + 1e-6) & (np.maximum(t0, t1) >= tp - 1e-6)
+            f = np.clip((tp - t0) / np.where(span > 1e-6, t1 - t0, 1.0), 0, 1)
+            z = np.where(span > 1e-6, z0 + f * (z1 - z0), np.maximum(z0, z1))
+            z = np.where(on, z, -np.inf)
+            np.maximum.at(wall_top, wp[pr], z)
+    bottom = np.maximum(np.maximum(ground, below[idx]), wall_top - 0.05)  # overlap a little: no slit
+    # where the real walls (or the roof below) reach less than 1.5 m below the edge, they are enough
     out = []
-    for q in getattr(u, "geoms", [u]):
-        if q.geom_type != "Polygon" or q.area < 4:
+    for i, bot in zip(idx, bottom):
+        if top[i] - bot < 1.5:
             continue
-        for ring in [q.exterior, *q.interiors]:
-            pts = np.array(ring.coords)[:-1]
-            # height of the roof edge above each outline point: the highest roof
-            # corner within 0.5 m (a terrace step has two corners on top of each
-            # other: the wall must reach the upper one). None nearby: lowest roof.
-            zs = []
-            for x, y in pts:
-                d = np.hypot(rv[:, 0] - x, rv[:, 1] - y)
-                near = rv[d < 0.5, 2]
-                zs.append(near.max() if len(near) else b["roof_min"])
-            for i in range(len(pts)):
-                j = (i + 1) % len(pts)
-                (x0, y0), (x1, y1) = pts[i], pts[j]
-                seg = np.array([x1 - x0, y1 - y0])
-                ln = np.hypot(*seg)
-                if ln < 0.05:
-                    continue
-                # top of the real walls under this edge: the wall corners less than
-                # 1.5 m from the edge (roofs often stick out a bit past the walls)
-                bottom = ground
-                if len(wv):
-                    t = np.clip(((wv[:, 0] - x0) * seg[0] + (wv[:, 1] - y0) * seg[1]) / ln**2, 0, 1)
-                    d = np.hypot(wv[:, 0] - (x0 + t * seg[0]), wv[:, 1] - (y0 + t * seg[1]))
-                    near = wv[d < 1.5, 2]
-                    if len(near):
-                        bottom = max(ground, float(near.max()) - 0.05)  # overlap a little: no slit
-                if min(zs[i], zs[j]) - bottom < 1.5:
-                    continue  # the real walls reach the roof here
-                quad = np.array([[x0, y0, bottom], [x1, y1, bottom], [x1, y1, zs[j]], [x0, y0, zs[i]]])
-                out.append([quad])
+        a, e = A[i], B[i]
+        quad = np.array([[a[0], a[1], bot], [e[0], e[1], bot], [e[0], e[1], e[2]], [a[0], a[1], a[2]]])
+        out.append(([quad], out_dir[i]))
     return out
 
 
@@ -840,7 +981,7 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h, landmarks=())
             g = inf["base"] + 1.0
         # the real walls, plus the strips that are missing under the roof edges
         extra = fill_walls(b, g)
-        wall_polys = b["walls"] + extra
+        wall_polys = b["walls"] + [poly for poly, _ in extra]
         synthesized += bool(extra)
         if not wall_polys + b["roofs"]:
             continue
@@ -852,8 +993,14 @@ def write_detail_chunks(blds, info, city, out_dir, chunk, floor_h, landmarks=())
         wr, wg, wb = _rgb(inf["wc"])
         # roof colour per piece: pitched pieces and flat pieces (see build_buildings)
         rc_pitched, rc_flat = _rgb(inf.get("rc_pitched", inf["rc"])), _rgb(inf.get("rc_flat", inf["rc"]))
-        tris = [t for poly in wall_polys for t in _triangles(poly)]
+        tris = [t for poly in b["walls"] for t in _triangles(poly)]
         flip = _faces_in(tris, outline, cen)
+        # the added walls know which way they face (fill_walls): no guessing
+        for poly, outward in extra:
+            for t in _triangles(poly):
+                nrm = np.cross(t[1] - t[0], t[2] - t[0])
+                tris.append(t)
+                flip.append(bool(nrm[0] * outward[0] + nrm[1] * outward[1] < 0))
         for (a, bb, c), fl in zip(tris, flip):
             nrm = np.cross(bb - a, c - a)
             ln = np.linalg.norm(nrm)

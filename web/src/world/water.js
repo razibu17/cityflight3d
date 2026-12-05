@@ -132,7 +132,7 @@ export function createWaterMaterial(normalTex, extraUniforms = {}) {
 const STRIDE = 6; // x, y, z, shore, flowX, flowZ
 
 /** water.bin: [nVerts u32, nIdx u32] [x,y,z,shore,fx,fz f32 * n] [idx u32 * m] */
-// Read water.bin (format described in build_city.py) into a three.js geometry.
+// Read water.bin (format described in build_city.py) into a group of water tiles.
 export function buildWater(buf, mat) {
   const head = new Uint32Array(buf, 0, 2);
   const nv = head[0], ni = head[1];
@@ -150,11 +150,44 @@ export function buildWater(buf, mat) {
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('shore', new THREE.BufferAttribute(shore, 1));
   g.setAttribute('flow', new THREE.BufferAttribute(flow, 2));
-  g.setIndex(new THREE.BufferAttribute(idx, 1));
-  g.computeBoundingSphere();
-  const m = new THREE.Mesh(g, mat);
-  m.matrixAutoUpdate = false;
-  return m;
+  // Cut the water into square TILES of TILE metres, like the terrain
+  // (terrain.js): all tiles share the same vertices, each has its own list of
+  // triangles and its own bounding box. three.js then skips the tiles outside
+  // the camera's view or beyond its far distance (on phones most of the lake).
+  // A triangle goes to the tile that holds its centre.
+  const TILE = 512;
+  const tiles = new Map(); // "col,row" -> [triangle numbers]
+  for (let t = 0; t < ni / 3; t++) {
+    const a = idx[3 * t], b = idx[3 * t + 1], c = idx[3 * t + 2];
+    const cx = (pos[3 * a] + pos[3 * b] + pos[3 * c]) / 3, cz = (pos[3 * a + 2] + pos[3 * b + 2] + pos[3 * c + 2]) / 3;
+    const key = `${Math.floor(cx / TILE)},${Math.floor(cz / TILE)}`;
+    let list = tiles.get(key);
+    if (!list) tiles.set(key, list = []);
+    list.push(t);
+  }
+  const group = new THREE.Group();
+  for (const list of tiles.values()) {
+    const tidx = new Uint32Array(list.length * 3);
+    const box = new THREE.Box3();
+    const v3 = new THREE.Vector3();
+    list.forEach((t, k) => {
+      for (let e = 0; e < 3; e++) {
+        const vi = idx[3 * t + e];
+        tidx[3 * k + e] = vi;
+        box.expandByPoint(v3.set(pos[3 * vi], pos[3 * vi + 1], pos[3 * vi + 2]));
+      }
+    });
+    const tg = new THREE.BufferGeometry();
+    for (const name of ['position', 'shore', 'flow']) tg.setAttribute(name, g.attributes[name]);
+    tg.setIndex(new THREE.BufferAttribute(tidx, 1));
+    tg.boundingBox = box;
+    tg.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+    const m = new THREE.Mesh(tg, mat);
+    m.matrixAutoUpdate = false;
+    group.add(m);
+  }
+  group.matrixAutoUpdate = false;
+  return group;
 }
 
 /** Lake surface beyond the city rectangle (4 slabs around it). */
