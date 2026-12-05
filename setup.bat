@@ -58,7 +58,7 @@ if not exist tools\cache\pbf\switzerland-latest.osm.pbf (
 )
 REM Extract again if any city is missing (for example after new ones were added).
 set NEED_EXTRACT=
-for %%C in (staubin bern sion neuchatel biel winterthur luzern stgallen lugano geneve basel lausanne zurich) do (
+for %%C in (staubin bern sion neuchatel biel fribourg schaffhausen winterthur luzern stgallen lugano geneve basel lausanne zurich) do (
     if not exist tools\cache\pbf_%%C_buildings.json set NEED_EXTRACT=1
 )
 if defined NEED_EXTRACT (
@@ -97,7 +97,7 @@ echo === 4/4  Building the cities. This takes from a few minutes (St-Aubin, Bern
 echo          to about 25 minutes (Zurich^) per city. Close other heavy programs.
 REM A city is skipped if it was already built (its meta.json exists).
 REM To rebuild one, run:  cityflight3d_venv\Scripts\python tools\build_city.py lausanne
-for %%C in (staubin bern sion neuchatel biel winterthur luzern stgallen lugano geneve basel lausanne zurich) do (
+for %%C in (staubin bern sion neuchatel biel fribourg schaffhausen winterthur luzern stgallen lugano geneve basel lausanne zurich) do (
     if exist web\data\%%C\meta.json (
         echo     %%C already built, skipped
     ) else (

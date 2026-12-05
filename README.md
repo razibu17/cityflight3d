@@ -2,7 +2,7 @@
 
 Free-roam 3D flights over Swiss cities, built from OpenStreetMap and swisstopo data.
 
-**Try it online: [cityflight3d.oschafer.com](https://cityflight3d.oschafer.com)** (all 13 cities, nothing to install; a desktop browser with a mouse works best).
+**Try it online: [cityflight3d.oschafer.com](https://cityflight3d.oschafer.com)** (all 15 cities, nothing to install; a desktop browser with a mouse works best).
 
 **This is the second version of CityFlight.** The first version (folder `cityflight`) guesses building heights and roof shapes from OpenStreetMap. This version uses **swissBUILDINGS3D 3.0** from swisstopo instead: a measured 3D model of every Swiss building with real heights, roof shapes, overhangs and dormers. Everything else (terrain, water, trees, roads, labels, sky) works as in the first version.
 
@@ -29,6 +29,8 @@ Cities, picked at start-up:
 - **Winterthur:** with Töss, Wülflingen, Oberwinterthur and Seen.
 - **St. Gallen:** the abbey district and the old town, from Winkeln and Bruggen to Neudorf.
 - **Biel/Bienne:** the old town and the end of the lake, with Nidau, Bözingen and Mett.
+- **Fribourg:** the old town above the Sarine with the cathedral and its bridges, from Villars-sur-Glâne and Givisiez to Marly.
+- **Schaffhausen:** the old town with the Munot and the Rhine, with Feuerthalen, Neuhausen and the Rhine Falls.
 
 The code is written to be read and learned from: every file starts with an explanation, and the comments explain the *why* as well as the *what*. See [A tour of the code](#a-tour-of-the-code) below.
 
@@ -38,7 +40,7 @@ The code is written to be read and learned from: every file starts with an expla
 
 The repository holds the code but not the generated city data: about 400 MB, rebuilt by the Python pipeline.
 
-**The easy way:** install Python 3.12 or newer (python.org, tick "Add python.exe to PATH"), then double-click **`setup.bat`**. It does steps 1 to 3 below for you: it asks whether you want the big national building file, then builds all 13 cities. If it is interrupted, run it again: finished steps are skipped. Then start the app with `run.bat`.
+**The easy way:** install Python 3.12 or newer (python.org, tick "Add python.exe to PATH"), then double-click **`setup.bat`**. It does steps 1 to 3 below for you: it asks whether you want the big national building file, then builds all 15 cities. If it is interrupted, run it again: finished steps are skipped. Then start the app with `run.bat`.
 
 The same steps by hand, on Windows:
 
@@ -60,7 +62,7 @@ curl -L -o tools\cache\pbf\switzerland-latest.osm.pbf https://download.geofabrik
 cityflight3d_venv\Scripts\python tools\extract_osm.py
 ```
 
-**3. Build one city, or all 13.** The terrain and swissBUILDINGS3D tiles are downloaded automatically: about 200 MB for Bern or Genève, up to 1 GB for Zürich. Building takes from about 2 minutes for Bern to about 15 minutes for Zürich:
+**3. Build one city, or all 15.** The terrain and swissBUILDINGS3D tiles are downloaded automatically: about 200 MB for Bern or Genève, up to 1 GB for Zürich. Building takes from about 2 minutes for Bern to about 15 minutes for Zürich:
 
 ```bat
 cityflight3d_venv\Scripts\python tools\build_city.py bern
@@ -93,7 +95,7 @@ If you skip step 2, `build_city.py` falls back to querying the public Overpass s
 
 ---
 
-**Freeing disk space.** The downloads in `tools\cache` take about 36 GB once all 13 cities are built. Once the cities are built, `clean.bat` deletes them; the app still runs and can still be uploaded. Building a city again downloads what it needs.
+**Freeing disk space.** The downloads in `tools\cache` take about 36 GB once all 15 cities are built. Once the cities are built, `clean.bat` deletes them; the app still runs and can still be uploaded. Building a city again downloads what it needs.
 
 ## Publishing on a web server (nginx or Apache)
 

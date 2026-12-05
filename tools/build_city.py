@@ -1855,7 +1855,15 @@ def chain_ways(pieces, tol=25.0):
         if gap(end, c) < tol:
             if d(c[-1], end) < d(c[0], end):
                 c = c[::-1]
-            cur = np.vstack([cur, c[1:] if d(c[0], end) < 0.5 else c])
+            if d(c[0], end) < 0.5:
+                # the shared point belongs to both ways: if one of them is a bridge,
+                # so is the point (otherwise the first piece of the bridge counted
+                # as ground, and the buses on the Pont de Zaehringen in Fribourg
+                # followed the terrain down into the Sarine)
+                cur = cur.copy()
+                cur[-1, 2:] = np.maximum(cur[-1, 2:], c[0, 2:])
+                c = c[1:]
+            cur = np.vstack([cur, c])
         else:  # a big gap: start a new line
             lines.append(cur)
             cur, single = c, True
@@ -1889,10 +1897,12 @@ def bridge_heights(c, dem, city):
     return y
 
 
-def deck_heights(bridges, xy):
+def deck_heights(bridges, xy, ref=None):
     """Height of the bridge deck (build_bridges' mesh) under each point xy
     (local metres), NaN where there is no deck. The deck tops are the mesh's
-    upward-facing triangles; the height inside one is interpolated from its corners."""
+    upward-facing triangles; the height inside one is interpolated from its corners.
+    Where decks are stacked, the one nearest to the height ref (one per point, e.g.
+    a straight slope between the banks) is chosen, otherwise the upper one."""
     out = np.full(len(xy), np.nan)
     v = np.array(bridges["v"], dtype=np.float64).reshape(-1, 3)
     if not len(v) or not len(xy):
@@ -1917,7 +1927,12 @@ def deck_heights(bridges, xy):
         a = ((y2 - y3) * (xy[i, 0] - x3) + (x3 - x2) * (xy[i, 1] - y3)) / det
         b = ((y3 - y1) * (xy[i, 0] - x3) + (x1 - x3) * (xy[i, 1] - y3)) / det
         h = a * t[0, 1] + b * t[1, 1] + (1 - a - b) * t[2, 1]
-        out[i] = h if np.isnan(out[i]) else max(out[i], h)  # bridge over a bridge: the upper one
+        if np.isnan(out[i]):
+            out[i] = h
+        elif ref is None or not np.isfinite(ref[i]):
+            out[i] = max(out[i], h)  # bridge over a bridge: the upper one
+        elif abs(h - ref[i]) < abs(out[i] - ref[i]):
+            out[i] = h
     return out
 
 
@@ -1978,7 +1993,7 @@ def export_transit(city, env, dem, bridges, out):
     ys = np.concatenate([bridge_heights(c, dem, city) for _, c in lines]) if lines else np.zeros(0)
     on = np.isfinite(ys)
     if on.any():
-        dh = deck_heights(bridges, pts[on, :2])
+        dh = deck_heights(bridges, pts[on, :2], ys[on])
         ys[np.flatnonzero(on)[np.isfinite(dh)]] = dh[np.isfinite(dh)]
     write_gz(out / "transit.bin.gz",
              struct.pack("<II", len(lines), len(pts))
@@ -2180,8 +2195,14 @@ def build_bridges(city, env, dem, wmask):
         if t.get("man_made") == "bridge" or area_way:
             for p in el_polygons(el, city):
                 if p.area > 30:
-                    outlines.append(p.simplify(0.3))
-    outlines = flat_polys(unary_union(outlines)) if outlines else []
+                    outlines.append((t.get("layer", "1"), p.simplify(0.3)))
+    # Overlapping outlines are joined into one deck, but only on the same layer: the
+    # Pont des Neigles in Fribourg runs under the Pont de la Poya (layer 1 under
+    # layer 2) and was joined to it, 40 m too high.
+    by_layer = {}
+    for layer, p in outlines:
+        by_layer.setdefault(layer, []).append(p)
+    outlines = [q for ps in by_layer.values() for q in flat_polys(unary_union(ps))]
     # the roads and rails on bridges: where they leave an outline are its abutments
     bridge_lines = []
     for el in env["elements"]:
@@ -2215,21 +2236,53 @@ def build_bridges(city, env, dem, wmask):
                 for e in (ln.coords[0], ln.coords[-1]):
                     q = out_ring.interpolate(out_ring.project(Point(e)))
                     ends.append((q.x, q.y))
-        if len(ends) >= 2 and np.ptp(np.array(ends), axis=0).max() > 10:
+        # The bridge's long axis (smallest rotated rectangle around it): origin o,
+        # direction ax_, length Ln; across it cr, width Wd. Also used for the piers.
+        mrr = np.array(poly.minimum_rotated_rectangle.exterior.coords)[:4]
+        e1, e2 = mrr[1] - mrr[0], mrr[2] - mrr[1]
+        if np.hypot(*e1) < np.hypot(*e2):
+            e1, e2 = e2, e1
+            o = mrr[1]
+        else:
+            o = mrr[0]
+        Ln, Wd = max(np.hypot(*e1), 1e-6), max(np.hypot(*e2), 1e-6)
+        ax_, cr = e1 / Ln, e2 / Wd
+        # Only points at the two ends of the bridge carry it: a path that stops in the
+        # middle of the outline is below the deck (under the Pont de Zaehringen and the
+        # Pont de Pérolles in Fribourg, the lower deck of the Viaduc de Grandfey), and
+        # its end down in the valley tilted the whole deck sideways.
+        zone = max(12.0, 0.05 * Ln)
+
+        def at_ends(P):
+            """Which points of P lie at the start / the end of the bridge, and where
+            along it (metres). None when one of the two ends has no point."""
+            s = (P - o) @ ax_
+            lo, hi = s < zone, s > Ln - zone
+            return (lo, hi, s) if lo.any() and hi.any() else None
+        if len(ends) >= 2 and at_ends(np.array(ends)) is not None:
             outside = np.array(ends)
             land = np.ones(len(outside), bool)
         h = city.sample(dem, outside[:, 0], outside[:, 1])
-        if land.sum() >= 3:
-            P, H = outside[land], h[land]
-            # Least-squares plane fit: find a, b, c so that a + b*x + c*y is as close as
-            # possible to the measured heights. A plane allows bridges that slope gently
-            # from one bank to the other.
-            A = np.column_stack([np.ones(len(P)), P[:, 0] - P[:, 0].mean(), P[:, 1] - P[:, 1].mean()])
-            coef = np.linalg.lstsq(A, H, rcond=None)[0] if np.ptp(P[:, 0]) + np.ptp(P[:, 1]) > 10 else [np.median(H), 0, 0]
+        sides = at_ends(outside[land]) if land.sum() >= 2 else None
+        if sides is not None:
+            lo, hi, s_ = sides
+            H = h[land]
+            # The deck height only changes ALONG the bridge: a straight slope from
+            # the height at one end (median of its points) to the other. A plane
+            # fitted in 2D could tip the deck sideways, and a point at one end only
+            # (the Nydeggbrücke in Bern) could make it very steep.
+            s0, s1 = float(np.median(s_[lo])), float(np.median(s_[hi]))
+            h0, h1 = float(np.median(H[lo])), float(np.median(H[hi]))
 
-            def deck_y(x, y, coef=coef, P=P, H=H):
-                v = coef[0] + coef[1] * (np.asarray(x) - P[:, 0].mean()) + coef[2] * (np.asarray(y) - P[:, 1].mean())
-                return np.clip(v, H.min(), H.max()) + 0.35
+            def deck_y(x, y, s0=s0, s1=s1, h0=h0, h1=h1):
+                s = (np.column_stack([np.ravel(x), np.ravel(y)]) - o) @ ax_
+                v = np.interp(s, [s0, max(s1, s0 + 1e-3)], [h0, h1]).reshape(np.shape(x))
+                return v + 0.35
+        elif land.sum() >= 1:
+            top = float(np.median(h[land]))
+
+            def deck_y(x, y, top=top):
+                return np.full(np.shape(x), top + 0.35)
         else:
             top = float(np.max(h))
 
@@ -2259,16 +2312,7 @@ def build_bridges(city, env, dem, wmask):
                 if bool(is_water(mx, my)) or (d0 + d1) / 2 - (g[k] + g[k + 1]) / 2 > 2.5:
                     quad((x0, d0, -y0), (x1, d1, -y1), (x1, d1 + 0.9, -y1), (x0, d0 + 0.9, -y0), stone)
         # piers along the long axis
-        # Piers: find the bridge's long axis with the smallest rotated rectangle around it, then place a pier every 30 m.
-        mrr = np.array(poly.minimum_rotated_rectangle.exterior.coords)[:4]
-        e1, e2 = mrr[1] - mrr[0], mrr[2] - mrr[1]
-        if np.hypot(*e1) < np.hypot(*e2):
-            e1, e2 = e2, e1
-            o = mrr[1]
-        else:
-            o = mrr[0]
-        Ln, Wd = np.hypot(*e1), np.hypot(*e2)
-        ax_, cr = e1 / Ln, e2 / Wd
+        # Piers: a pier every 30 m along the bridge's long axis (found above).
         for sp in np.arange(16, Ln - 10, 30):
             pc = o + ax_ * sp + cr * Wd / 2
             if not poly.contains(Point(pc)):

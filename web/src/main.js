@@ -61,6 +61,8 @@ const CITIES = [
   { id: 'winterthur', name: 'Winterthur', subtitle: 'Altstadt · Töss · Wülflingen · Seen' },
   { id: 'stgallen', name: 'St. Gallen', subtitle: 'Stiftsbezirk · Rosenberg · Bruggen · Neudorf' },
   { id: 'biel', name: 'Biel/Bienne', subtitle: 'Altstadt · Bielersee · Nidau · Bözingen' },
+  { id: 'fribourg', name: 'Fribourg', subtitle: 'Bourg · Sarine · Pérolles · Marly' },
+  { id: 'schaffhausen', name: 'Schaffhausen', subtitle: 'Altstadt · Munot · Rhein · Rheinfall' },
 ];
 // Short helper: $('menu') returns the HTML element with id="menu".
 const $ = (id) => document.getElementById(id);

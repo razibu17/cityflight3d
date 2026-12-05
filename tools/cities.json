@@ -336,5 +336,56 @@
     "gwr": [
       "be"
     ]
+  },
+  {
+    "id": "fribourg",
+    "name": "Fribourg",
+    "subtitle": "Bourg · Sarine · Pérolles · Marly",
+    "bbox": [
+      7.12,
+      46.775,
+      7.195,
+      46.83
+    ],
+    "start": {
+      "cam": [
+        7.172,
+        46.8,
+        200
+      ],
+      "target": [
+        7.1631,
+        46.8063
+      ]
+    },
+    "gwr": [
+      "fr"
+    ]
+  },
+  {
+    "id": "schaffhausen",
+    "name": "Schaffhausen",
+    "subtitle": "Altstadt · Munot · Rhein · Rheinfall",
+    "bbox": [
+      8.58,
+      47.67,
+      8.675,
+      47.72
+    ],
+    "start": {
+      "cam": [
+        8.638,
+        47.6895,
+        180
+      ],
+      "target": [
+        8.6345,
+        47.697
+      ]
+    },
+    "gwr": [
+      "sh",
+      "zh"
+    ]
   }
 ]
