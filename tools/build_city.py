@@ -50,9 +50,12 @@ import hashlib
 import io
 import json
 import math
+import os
 import random
 import re
 import struct
+import subprocess
+import sys
 import time
 import warnings
 from pathlib import Path
@@ -138,7 +141,11 @@ def http_get(url, path, retries=5):
         try:
             r = requests.get(url, headers=HEADERS, timeout=120)
             if r.status_code == 200:
-                path.write_bytes(r.content)
+                # Write to a temporary name, then rename: with --parallel, another
+                # build may want the same tile and must never read a half-written file.
+                part = path.with_name(f"{path.name}.{os.getpid()}.part")
+                part.write_bytes(r.content)
+                part.replace(path)
                 return r.content
             if r.status_code == 404:
                 return None
@@ -2949,16 +2956,94 @@ def far_colours(h, step, lake_abs):
 
 # Command line: "python build_city.py lausanne" or "... all".
 # argparse reads sys.argv and prints a nice help with -h.
+# ---- several cities at once (--parallel) ---------------------------------------------
+# One build runs on one processor core most of the time (Python), so a machine
+# with many cores and much memory can build several cities at the same time: each
+# city is a separate "python build_city.py <city>" process, and its messages go
+# to tools/cache/build_<city>.log instead of the screen. Big cities start first,
+# so the small ones fill the free places while Zurich is still running.
+GB_PER_BUILD = 16  # memory kept free for each build running at once (Zurich needs the most)
+
+
+def free_memory_gb():
+    """Memory currently available, in GB (None if it can't be read)."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):  # Windows' MEMORYSTATUSEX record
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong)] + [
+                    (n, ctypes.c_ulonglong) for n in ("total", "avail", "totalPage", "availPage",
+                                                      "totalVirtual", "availVirtual", "availExtended")]
+            st = MemoryStatus()
+            st.dwLength = ctypes.sizeof(st)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
+            return st.avail / 2**30
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def build_parallel(sel, jobs):
+    """Build the cities in sel with up to `jobs` builds at once (0 = choose from
+    the free memory and the number of cores)."""
+    if not jobs:
+        mem = free_memory_gb()
+        by_mem = int(mem // GB_PER_BUILD) if mem else 2
+        jobs = max(1, min(by_mem, (os.cpu_count() or 2) // 2))
+        log(f"{mem:.0f} GB free, {os.cpu_count()} cores -> {jobs} builds at once" if mem else
+            f"free memory unknown -> {jobs} builds at once")
+    # biggest area first: the longest builds must not be the last to start
+    todo = sorted(sel, key=lambda c: -(c["bbox"][2] - c["bbox"][0]) * (c["bbox"][3] - c["bbox"][1]))
+    running, failed, t0 = {}, [], time.time()
+    try:
+        while todo or running:
+            while todo and len(running) < jobs:
+                cfg = todo.pop(0)
+                logf = open(CACHE / f"build_{cfg['id']}.log", "w", encoding="utf-8")
+                p = subprocess.Popen([sys.executable, __file__, cfg["id"], "--no-index"],
+                                     stdout=logf, stderr=subprocess.STDOUT)
+                running[p] = (cfg, logf, time.time())
+                log(f"  started {cfg['name']} (log: tools/cache/build_{cfg['id']}.log)")
+            time.sleep(2)
+            for p in [p for p in running if p.poll() is not None]:
+                cfg, logf, ts = running.pop(p)
+                logf.close()
+                if p.returncode:
+                    failed.append(cfg["id"])
+                    log(f"  FAILED {cfg['name']} after {(time.time() - ts) / 60:.1f} min: see its log")
+                else:
+                    log(f"  done {cfg['name']} in {(time.time() - ts) / 60:.1f} min")
+    except KeyboardInterrupt:  # Ctrl+C: stop the builds still running too
+        for p in running:
+            p.terminate()
+        raise
+    log(f"all done in {(time.time() - t0) / 60:.1f} min" + (f", failed: {', '.join(failed)}" if failed else ""))
+    return failed
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("city", help="city id from cities.json, or 'all'")
+    ap.add_argument("city", nargs="+", help="one or more city ids from cities.json, or 'all'")
+    ap.add_argument("--parallel", nargs="?", type=int, const=0, default=None, metavar="N",
+                    help="build several cities at once: N at a time, or as many as the free memory "
+                         f"allows ({GB_PER_BUILD} GB each) when N is left out. Default: one after the other.")
+    ap.add_argument("--no-index", action="store_true", help=argparse.SUPPRESS)  # used by --parallel
     args = ap.parse_args()
     cities = json.loads((ROOT / "cities.json").read_text(encoding="utf-8"))
-    sel = cities if args.city == "all" else [c for c in cities if c["id"] == args.city]
-    if not sel:
-        raise SystemExit(f"unknown city {args.city!r}; choose from {[c['id'] for c in cities]} or 'all'")
-    for cfg in sel:
-        build(cfg)
+    ids = {c["id"] for c in cities}
+    unknown = [a for a in args.city if a != "all" and a not in ids]
+    if unknown:
+        raise SystemExit(f"unknown city {unknown[0]!r}; choose from {sorted(ids)} or 'all'")
+    sel = cities if "all" in args.city else [c for c in cities if c["id"] in args.city]
+    failed = []
+    if args.parallel is not None and len(sel) > 1:
+        failed = build_parallel(sel, args.parallel)
+    else:
+        for cfg in sel:
+            build(cfg)
+    if args.no_index:
+        return  # the parallel runner writes the index once, at the end
     # web/data/cities.json tells the start menu which cities are built.
     index = []
     for c in cities:
@@ -2967,6 +3052,8 @@ def main():
             sources = json.loads(mp.read_text(encoding="utf-8")).get("sources", {})
             index.append({"id": c["id"], "name": c["name"], "subtitle": c.get("subtitle", ""), "sources": sources})
     (OUT_ROOT / "cities.json").write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
+    if failed:
+        raise SystemExit(1)
 
 
 # This block runs only when the file is executed directly (not when imported).

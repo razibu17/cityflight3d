@@ -29,9 +29,11 @@
 import gzip
 import json
 import math
+import os
 import pickle
 import random
 import re
+import shutil
 import struct
 import zipfile
 from pathlib import Path
@@ -101,8 +103,11 @@ def tile_paths(city, cache):
         folder = cache / "sb3d" / f"{sheet}_{year}"
         gdbs = list(folder.glob("*.gdb")) if folder.exists() else []
         if not gdbs:
-            folder.mkdir(parents=True, exist_ok=True)
-            z = folder / "tile.gdb.zip"
+            # Unpacked into a temporary folder, renamed when complete: with
+            # --parallel, two cities on the same map sheet may download it at once.
+            tmp = folder.with_name(f"{folder.name}.{os.getpid()}.tmp")
+            tmp.mkdir(parents=True, exist_ok=True)
+            z = tmp / "tile.gdb.zip"
             log(f"    downloading {sheet} ({year})")
             with requests.get(href, headers=HEADERS, timeout=600, stream=True) as resp:
                 resp.raise_for_status()
@@ -110,8 +115,14 @@ def tile_paths(city, cache):
                     for chunk in resp.iter_content(1 << 20):
                         fh.write(chunk)
             with zipfile.ZipFile(z) as zf:
-                zf.extractall(folder)
+                zf.extractall(tmp)
             z.unlink()  # keep only the unzipped database
+            if folder.exists() and not list(folder.glob("*.gdb")):
+                shutil.rmtree(folder)  # an empty or broken folder from an older version
+            try:
+                tmp.rename(folder)
+            except OSError:
+                shutil.rmtree(tmp, ignore_errors=True)  # another build was faster: use its copy
             gdbs = list(folder.glob("*.gdb"))
         paths += gdbs
     log(f"  swissBUILDINGS3D: {len(paths)} tiles ({', '.join(f'{k}/{v[0]}' for k, v in sorted(newest.items()))})")

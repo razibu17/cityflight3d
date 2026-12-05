@@ -62,11 +62,18 @@ curl -L -o tools\cache\pbf\switzerland-latest.osm.pbf https://download.geofabrik
 cityflight3d_venv\Scripts\python tools\extract_osm.py
 ```
 
-**3. Build one city, or all 15.** The terrain and swissBUILDINGS3D tiles are downloaded automatically: about 200 MB for Bern or Genève, up to 1 GB for Zürich. Building takes from about 2 minutes for Bern to about 15 minutes for Zürich:
+**3. Build one city, or all 15.** The terrain and swissBUILDINGS3D tiles are downloaded automatically: about 200 MB for Bern or Genève, up to 1 GB for Zürich. Building takes from about 2 minutes for Bern to about 17 minutes for Zürich, one city after the other:
 
 ```bat
 cityflight3d_venv\Scripts\python tools\build_city.py bern
 cityflight3d_venv\Scripts\python tools\build_city.py all
+```
+
+On a computer with a lot of memory, `--parallel` builds several cities at the same time. Each city then writes its messages to `tools\cache\build_<city>.log`. Without a number, it starts as many builds as the free memory allows (16 GB each, at most one per two processor cores); `--parallel 3` sets the number yourself. With 128 GB of memory, all 15 cities take about 30 minutes instead of 1 h 30 (Zürich, the longest, sets the pace):
+
+```bat
+cityflight3d_venv\Scripts\python tools\build_city.py all --parallel
+cityflight3d_venv\Scripts\python tools\build_city.py fribourg schaffhausen --parallel 2
 ```
 
 **Optional: newest buildings everywhere.** By default, `build_city.py` downloads the swissBUILDINGS3D map-sheet tiles. They were surveyed between 2015 and 2025 depending on the area, so recent buildings can be missing. Instead, you can download the national 2026 file once: 14 GB, unpacking to about 31 GB, so you need about 45 GB of free space. Once it is unpacked in `tools/cache/sb3d_national/`, every build uses it automatically:

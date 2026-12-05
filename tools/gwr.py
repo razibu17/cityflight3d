@@ -20,6 +20,7 @@ GWR knows the real one.
 import csv
 import datetime
 import io
+import os
 import zipfile
 
 import numpy as np
@@ -38,7 +39,9 @@ def download(canton, cache_dir, log=print):
     path = cache_dir / f"{canton}.zip"
     if not path.exists():
         log(f"  downloading the building register of canton {canton.upper()} ...")
-        part = path.with_suffix(".part")  # half-finished file: renamed only once complete
+        # half-finished file: renamed only once complete. The process number in the
+        # name keeps two builds running at once (--parallel) from writing the same file.
+        part = path.with_name(f"{canton}.{os.getpid()}.part")
         with requests.get(URL.format(canton), stream=True, timeout=120) as r:
             r.raise_for_status()
             with open(part, "wb") as f:
@@ -70,7 +73,9 @@ def read_canton(canton, cache_dir, log=print):
                 except ValueError:
                     continue  # a badly formatted line: skip it
     arr = np.array(rows, dtype=np.float64).reshape(-1, 6)
-    np.save(npy, arr)
+    tmp = npy.with_name(f"{npy.stem}.{os.getpid()}.tmp.npy")  # (see download(): written, then renamed)
+    np.save(tmp, arr)
+    tmp.replace(npy)
     return arr
 
 
