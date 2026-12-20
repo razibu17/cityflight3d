@@ -37,8 +37,13 @@ def download(city, cache_dir, log=print):
     Returns {"date": "YYYY-MM-DD", "buildings": [[egid or "", [[E, N], ...]], ...]}
     (coordinates in LV95 metres; only the outer ring)."""
     path = cache_dir / f"cadastre_{city.id}.json"
+    # The rectangle is saved in the file: if the city was enlarged in cities.json,
+    # the cached buildings don't cover it, so they are downloaded again.
+    zone = [round(v) for v in (city.E0 + city.xmin, city.N0 + city.ymin, city.E0 + city.xmax, city.N0 + city.ymax)]
     if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("zone", zone) == zone:
+            return data
     log("  downloading building outlines from the cadastral survey (geodienste.ch) ...")
     E0, E1 = city.E0 + city.xmin, city.E0 + city.xmax
     N0, N1 = city.N0 + city.ymin, city.N0 + city.ymax
@@ -62,7 +67,7 @@ def download(city, cache_dir, log=print):
                         continue
                     seen.add(key)
                     out.append([f["properties"].get("RegBL_EGID") or "", ring])
-    data = {"date": datetime.date.today().isoformat(), "buildings": out}
+    data = {"date": datetime.date.today().isoformat(), "zone": zone, "buildings": out}
     path.write_text(json.dumps(data), encoding="utf-8")
     log(f"  cadastral survey: {len(out)} buildings")
     return data

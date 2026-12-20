@@ -21,7 +21,7 @@ Cities, picked at start-up:
 - **Zürich:** from Wollishofen to Oerlikon, with Altstetten, Witikon and the Uetliberg.
 - **Basel:** with Kleinbasel and Riehen.
 - **Bern:** the old town.
-- **St-Aubin (FR):** the whole commune (OFS 2041), with Les Friques and Villars-le-Grand.
+- **St-Aubin (FR):** the whole commune, with Les Friques, Villars-le-Grand, Domdidier and Avenches, down to the shore of Lake Murten.
 - **Lugano:** the centre and the lake, from Paradiso and Monte San Salvatore to Cassarate, Castagnola and Monte Brè.
 - **Neuchâtel:** the old town with the Collégiale and the château, from Serrières to La Coudre, up towards Chaumont.
 - **Sion:** the old town with Valère and Tourbillon, and the Rhône plain.

@@ -53,7 +53,7 @@ const CITIES = [
   { id: 'zurich', name: 'Zürich', subtitle: 'Altstadt · Limmat · See · Oerlikon' },
   { id: 'geneve', name: 'Genève', subtitle: 'Vieille-Ville · Rade · Carouge · Cologny' },
   { id: 'basel', name: 'Basel', subtitle: 'Münster · Rhein · Kleinbasel · Riehen' },
-  { id: 'staubin', name: 'St-Aubin (FR)', subtitle: 'Broye · commune OFS 2041' },
+  { id: 'staubin', name: 'St-Aubin (FR)', subtitle: 'Broye · Avenches · Domdidier · Villars-le-Grand' },
   { id: 'lugano', name: 'Lugano', subtitle: 'Centro · Lago · Paradiso · Castagnola' },
   { id: 'neuchatel', name: 'Neuchâtel', subtitle: 'Collégiale · Lac · Serrières · La Coudre' },
   { id: 'sion', name: 'Sion', subtitle: 'Valère · Tourbillon · Rhône' },

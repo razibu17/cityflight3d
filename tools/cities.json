@@ -137,12 +137,12 @@
   {
     "id": "staubin",
     "name": "St-Aubin (FR)",
-    "subtitle": "Broye · commune OFS 2041",
+    "subtitle": "Broye · Avenches · Domdidier · Villars-le-Grand",
     "bbox": [
       6.954,
-      46.874,
-      7.012,
-      46.91
+      46.855,
+      7.062,
+      46.918
     ],
     "start": {
       "cam": [
