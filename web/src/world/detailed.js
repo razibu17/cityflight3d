@@ -37,6 +37,7 @@ export class DetailedBuildings {
    */
   constructor(base, meta, mats, farChunks, chunkSize) {
     this.base = base; this.mats = mats; this.far = farChunks;
+    this.v = meta.build ? `?v=${meta.build}` : ''; // build number, see loadCity in main.js
     this.group = new THREE.Group();
     this.loading = 0;
     // one entry per chunk: its centre, and its state ('idle', 'loading', 'shown')
@@ -67,7 +68,7 @@ export class DetailedBuildings {
     c.state = 'loading';
     this.loading++;
     try {
-      const r = await fetch(`${this.base}b3d/${c.key}.bin.gz`);
+      const r = await fetch(`${this.base}b3d/${c.key}.bin.gz${this.v}`);
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       // the file is gzip-compressed: let the browser decompress it while downloading
       const buf = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();

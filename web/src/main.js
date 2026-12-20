@@ -278,22 +278,26 @@ async function loadCity(id) {
   unloadCity();
   const base = `data/${id}/`;
   const meta = await loadJSON(base + 'meta.json');
+  // Every build gets a number (meta.build). Adding it to the file addresses
+  // (?v=...) makes the browser download the new files after a rebuild instead
+  // of using the copies it kept (the server lets it keep city data for a week).
+  const v = meta.build ? `?v=${meta.build}` : '';
   const tl = new THREE.TextureLoader();
   // Start ALL downloads at once (in parallel); each is a Promise.
   const jobs = {
     // every data file is gzip-compressed (.gz): loadGzBin / loadGzJSON unpack it
-    terrain: loadGzBin(base + 'terrain.bin.gz'), surface: loadGzBin(base + 'surface.bin.gz'), far: loadGzBin(base + 'far.bin.gz'),
-    water: loadGzBin(base + 'water.bin.gz'), trees: loadGzBin(base + 'trees.bin.gz'),
-    buildings: loadGzJSON(base + 'buildings.json.gz'), bridges: loadGzJSON(base + 'bridges.json.gz'),
-    labels: loadGzJSON(base + 'labels.json.gz'),
-    ground: tl.loadAsync(base + 'ground.jpg'), farTex: tl.loadAsync(base + 'far.jpg'),
+    terrain: loadGzBin(base + 'terrain.bin.gz' + v), surface: loadGzBin(base + 'surface.bin.gz' + v), far: loadGzBin(base + 'far.bin.gz' + v),
+    water: loadGzBin(base + 'water.bin.gz' + v), trees: loadGzBin(base + 'trees.bin.gz' + v),
+    buildings: loadGzJSON(base + 'buildings.json.gz' + v), bridges: loadGzJSON(base + 'bridges.json.gz' + v),
+    labels: loadGzJSON(base + 'labels.json.gz' + v),
+    ground: tl.loadAsync(base + 'ground.jpg' + v), farTex: tl.loadAsync(base + 'far.jpg' + v),
     // sharp roads: optional (.catch -> null: the city still loads without them)
-    roads: loadGzBin(base + 'roads.bin.gz').catch(() => null),
-    groundBase: tl.loadAsync(base + 'ground_base.jpg').catch(() => null),
-    groundDetail: tl.loadAsync(base + 'ground_detail.jpg').catch(() => null), // optional too
+    roads: loadGzBin(base + 'roads.bin.gz' + v).catch(() => null),
+    groundBase: tl.loadAsync(base + 'ground_base.jpg' + v).catch(() => null),
+    groundDetail: tl.loadAsync(base + 'ground_detail.jpg' + v).catch(() => null), // optional too
     // tram and bus lines, vineyard areas: only in cities built with them (see meta.json)
-    transit: meta.transit ? loadGzBin(base + 'transit.bin.gz').catch(() => null) : Promise.resolve(null),
-    vineyards: meta.vineyards ? loadGzJSON(base + 'vineyards.json.gz').catch(() => null) : Promise.resolve(null),
+    transit: meta.transit ? loadGzBin(base + 'transit.bin.gz' + v).catch(() => null) : Promise.resolve(null),
+    vineyards: meta.vineyards ? loadGzJSON(base + 'vineyards.json.gz' + v).catch(() => null) : Promise.resolve(null),
   };
   let done = 0;
   const n = Object.keys(jobs).length;

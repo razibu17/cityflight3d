@@ -4,13 +4,16 @@
 // `await` pauses this async function until the answer is there, without
 // freezing the page. fetch only fails on network errors, so we also check
 // r.ok to turn "404 Not Found" into a real error.
-export async function fetchOk(url) {
-  const r = await fetch(url);
+export async function fetchOk(url, options) {
+  const r = await fetch(url, options);
   if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   return r;
 }
 // Two one-line helpers: download and parse JSON, or download raw bytes (an ArrayBuffer) for our .bin files.
-export const loadJSON = async (url) => (await fetchOk(url)).json();
+// The JSON files (cities.json, meta.json) are small and say which build is
+// online: the browser must always ask the server for them (cache: 'no-cache'),
+// never use a copy it kept.
+export const loadJSON = async (url) => (await fetchOk(url, { cache: 'no-cache' })).json();
 export const loadBin = async (url) => (await fetchOk(url)).arrayBuffer();
 
 // buildings.json.gz is gzip-compressed. Modern browsers can decompress it

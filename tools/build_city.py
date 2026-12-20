@@ -3008,6 +3008,9 @@ out center tags;"""
     # meta.json: everything the browser needs to know to read the other files.
     meta = {
         "id": city.id, "name": cfg["name"], "subtitle": cfg.get("subtitle", ""),
+        # build number: the browser adds it to the file addresses (?v=...), so it
+        # downloads the new files instead of the copies it kept from an older build
+        "build": int(time.time()),
         "baseAlt": base_alt, "lv95": [city.E0, city.N0],
         "rect": {"x0": city.xmin, "x1": city.xmax, "z0": -city.ymax, "z1": -city.ymin},
         "grid": {"cols": city.cols, "rows": city.rows, "res": RES, "x0": city.xmin + RES / 2,
