@@ -430,6 +430,59 @@ def dilate(mask, k):
     return mask
 
 
+# Terrain steps against buildings. swissALTI3D counts some platforms as ground:
+# the roof of the parking next to the Lausanne-Flon station is drivable from the
+# upper street, so the terrain there stands 17 m above the road below. The real
+# step is the parking's facade, but a 4 m grid cannot make a vertical wall: the
+# step became a slope sticking out over the road, a grey torn strip in front of
+# the facade. Such a slope is pushed under the building: a cell touching a
+# building, higher than any ground around it outside buildings, and at least
+# `step` metres above flat low ground within `rad` cells, takes the height of
+# that low ground. Hillsides are left alone: there the ground outside also rises
+# on the uphill side, and slopes of a street are never that steep.
+def sink_cliffs(terrain, footprints, city, rad=2, step=3.0):
+    img = Image.new("L", (city.cols, city.rows), 0)
+    d = ImageDraw.Draw(img)
+    for poly, _ in footprints:
+        if poly.area >= 60:
+            d.polygon(city.grid_px(poly.exterior.coords), fill=1)
+    bld = np.asarray(img, dtype=bool)
+    rows, cols = terrain.shape
+    out = terrain.copy()
+    # 1. Inside a building, the terrain may not stand above its roof: there it is
+    #    a platform swissALTI3D counts as ground (the parking's roof deck), and
+    #    it showed through the real roof as a torn grey patch.
+    roof = Image.new("I", (cols, rows), 0)
+    rd = ImageDraw.Draw(roof)
+    for poly, top in sorted(footprints, key=lambda q: q[1]):
+        if poly.area >= 60:
+            rd.polygon(city.grid_px(poly.exterior.coords), fill=int(round((top + 1000) * 10)))
+    roof = np.asarray(roof, dtype=np.float64) / 10 - 1000
+    # (1.5 m below it: the far box and the real roof are not always at exactly the same height)
+    above = bld & (out > roof - 1.5)
+    out[above] = roof[above] - 1.5
+    n = int(above.sum())
+
+    def window(a, r, fn):
+        p = np.pad(a, r, constant_values=np.nan)
+        win = np.stack([p[i:i + rows, j:j + cols] for i in range(2 * r + 1) for j in range(2 * r + 1)])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN windows inside big buildings
+            return fn(win, axis=0)
+    # 2. Just outside a building, slopes that only come from it.
+    for _ in range(2):  # the cells against the wall first, then the ones they uncovered
+        t_out = np.where(bld, np.nan, out)
+        lo, hi = window(t_out, rad, np.nanmin), window(t_out, rad, np.nanmax)
+        flat = window(t_out, 1, np.nanmax) - window(t_out, 1, np.nanmin) < 1.0  # flat ground (a road, a square)
+        lo_flat = window(np.where(flat, t_out, np.nan), rad, np.nanmin)
+        b_hi = window(np.where(bld, out, np.nan), 1, np.nanmax)
+        cand = (~bld & dilate(bld, 1) & (out >= hi - 1.0) & (out - lo_flat > step)
+                & np.isfinite(lo_flat) & (b_hi >= out - 0.5))
+        out[cand] = lo_flat[cand]
+        n += int(cand.sum())
+    return out, n
+
+
 # For water: how many cells away from the shore is each water cell (0 = at
 # the shore, up to kmax far out). Used for foam and shallow-water colour.
 def erode_dist(mask, kmax):
@@ -2818,6 +2871,8 @@ out center tags;"""
                                               if r.get("landmark") and r["uid"] in info})
     detail_index, landmark_index = sb3d.write_detail_chunks(sb_blds, info, city, out / "b3d", CHUNK, FLOOR_H,
                                                             landmarks)
+    terrain, n_sunk = sink_cliffs(terrain, footprints, city)
+    log(f"  terrain steps against buildings pushed under them: {n_sunk} cells")
     # surface (terrain + roofs) for collision & label occlusion
     # "Surface" = terrain + roof tops: the browser uses it to stop the camera from
     # flying through buildings and to hide labels behind them. Buildings are drawn
