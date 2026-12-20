@@ -410,6 +410,31 @@ def load_far(city):
     return h.astype(np.float64), xs
 
 
+# Fit the far terrain to the city and to the lake (heights relative to base_alt):
+#   - under the city rectangle it is lowered by 40 m, so it never covers the detailed terrain;
+#   - outside, lake cells go 4 m under the lake surface, and land stays 3 m or more above it
+#     (closer, the two surfaces would flicker in the distance).
+# The browser draws the lake as a plane that continues outside the city. Between the
+# last lowered point and the first one outside, the far terrain is a slope: where the
+# land is less than 40 m above the lake, that slope would dip under the lake and draw
+# a false river along the border. So under dry land it stays just above the lake.
+def fit_far(city, far, fxs, terrain, lake_level):
+    FX, FY = np.meshgrid(fxs, -fxs)
+    inside = (FX > city.xmin - 50) & (FX < city.xmax + 50) & (FY > city.ymin - 50) & (FY < city.ymax + 50)
+    low = far - 40
+    if lake_level is not None:
+        # The far source gives lakes a height within about 0.5 m of their level.
+        far = np.where(far < lake_level + 0.5, np.minimum(far, lake_level - 4), np.maximum(far, lake_level + 3))
+        # "dry": no city terrain near the lake level within one far step around the point
+        k = int(FAR_STEP / RES) + 1
+        for i, j in zip(*np.nonzero(inside)):
+            c = int((FX[i, j] - city.xmin) / RES)
+            r = int((city.ymax - FY[i, j]) / RES)
+            if terrain[max(r - k, 0):r + k, max(c - k, 0):c + k].min() > lake_level + 1:
+                low[i, j] = max(low[i, j], lake_level + 0.5)
+    return np.where(inside, low, far)
+
+
 # ---- small grid tools (pure numpy, no loops over cells) ----------------------
 # Each cell becomes the minimum of itself and its 8 neighbours; repeated k
 # times. Trick: np.pad adds a 1-cell border, then the 9 shifted views
@@ -2942,13 +2967,8 @@ out center tags;"""
 
     log("- far terrain")
     far, fxs = load_far(city)
-    # Lower the far terrain under the city rectangle so it never covers the detailed terrain.
     far -= base_alt
-    FX, FY = np.meshgrid(fxs, -fxs)
-    inside = (FX > city.xmin - 50) & (FX < city.xmax + 50) & (FY > city.ymin - 50) & (FY < city.ymax + 50)
-    far[inside] -= 40
-    if lake_level is not None:
-        far[(far < lake_level + 2) & ~inside] = np.minimum(far[(far < lake_level + 2) & ~inside], lake_level - 4)
+    far = fit_far(city, far, fxs, terrain, lake_level)
     fcol = far_colours(far + base_alt, FAR_STEP, lake_level + base_alt if lake_level is not None else None)
     fcol.save(out / "far.jpg", quality=85)
     fq, fmin, fscale = enc_u16(far)
@@ -3035,7 +3055,7 @@ def far_colours(h, step, lake_abs):
     snow = (h > 2350) & (slope < 40) | (h > 2700)
     col[snow] = (232, 235, 240)
     if lake_abs is not None:
-        col[h < lake_abs + 1.5] = (60, 86, 98)
+        col[h < lake_abs] = (60, 86, 98)
     img = Image.fromarray(np.clip(col, 0, 255).astype(np.uint8)).resize((n * 2, n * 2), Image.BILINEAR)
     return img.filter(ImageFilter.GaussianBlur(1))
 

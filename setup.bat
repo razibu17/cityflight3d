@@ -93,7 +93,7 @@ if not exist tools\cache\sb3d_national\*.gdb (
 REM --- 4. Build the cities ----------------------------------------------------
 :build
 echo.
-echo === 4/4  Building the cities. This takes from a few minutes (St-Aubin, Bern^)
+echo === 4/4  Building the cities. This takes from a few minutes (Bern^)
 echo          to about 25 minutes (Zurich^) per city. Close other heavy programs.
 REM A city is skipped if it was already built (its meta.json exists).
 REM To rebuild one, run:  cityflight3d_venv\Scripts\python tools\build_city.py lausanne

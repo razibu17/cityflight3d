@@ -176,7 +176,7 @@ type %USERPROFILE%\.ssh\id_ed25519.pub | ssh user@example.ch "mkdir -p ~/.ssh &&
 **Things to know:**
 - **"403 Forbidden ... unable to read htaccess file":** the web server isn't allowed to open the folders. `deploy.bat` fixes it after each upload; by hand: `ssh user@server "chmod -R a+rX /path/to/cityflight3d"`.
 - **If a city doesn't load:** open the browser console (F12). An error while reading `buildings.json.gz` almost always means the server added `Content-Encoding: gzip` (nginx: see the `.gz` block above; Apache: check that `.htaccess` was uploaded).
-- **Traffic:** each visitor downloads the city they choose, from 5 MB (St-Aubin) to 80 MB (Zürich) at most. Only 4 to 35 MB is needed to start; the detailed buildings are loaded while flying.
+- **Traffic:** each visitor downloads the city they choose, from 13 MB (Neuchâtel) to 80 MB (Zürich) at most. Only 4 to 35 MB is needed to start; the detailed buildings are loaded while flying.
 - **Licences:** OpenStreetMap data (ODbL) and swisstopo open data may be published, as long as the credit line shown in the app stays visible.
 
 ---
