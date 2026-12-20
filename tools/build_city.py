@@ -2193,6 +2193,14 @@ def build_bridges(city, env, dem, wmask):
 
     stone, deck_col = (184, 175, 162), (98, 96, 94)
 
+    # Ground height next to a bridge: the highest terrain from P up to 6 m further
+    # out in direction d. Right at the edge, a 4 m terrain cell mixes the quay with
+    # the river or the valley below it: the Ponts de l'Île in Geneva got a deck under
+    # the water, and the end of the Pont de la Coulouvrenière a parapet across the road.
+    def ground_out(P, d, dists=(0.0, 3.0, 6.0)):
+        P, d = np.atleast_2d(P), np.atleast_2d(d)
+        return np.max([city.sample(dem, P[:, 0] + d[:, 0] * k, P[:, 1] + d[:, 1] * k) for k in dists], axis=0)
+
     # ---- 1. outline decks
     outlines = []
     for el in env["elements"]:
@@ -2254,6 +2262,20 @@ def build_bridges(city, env, dem, wmask):
             o = mrr[0]
         Ln, Wd = max(np.hypot(*e1), 1e-6), max(np.hypot(*e2), 1e-6)
         ax_, cr = e1 / Ln, e2 / Wd
+        # Where roads cross the bridge, they give its direction: a bridge can be
+        # wider than long (the Ponts de l'Île in Geneva: 50 m wide, 40 m across the
+        # river), and its long side then runs along the river, from water to water.
+        if len(ends) >= 2:
+            E = np.array(ends)
+            u = np.linalg.svd(E - E.mean(axis=0), full_matrices=False)[2][0]  # main direction of the road ends
+            if np.ptp((E - E.mean(axis=0)) @ u) > 10:
+                pc_ = np.array(poly.exterior.coords)
+                s_all = (pc_ - E.mean(axis=0)) @ u
+                ax_, cr = u, np.array([-u[1], u[0]])
+                t_all = (pc_ - E.mean(axis=0)) @ cr
+                o = E.mean(axis=0) + u * s_all.min() + cr * t_all.min()  # corner: ax_ and cr point into the bridge
+                Ln = max(float(np.ptp(s_all)), 1e-6)
+                Wd = max(float(np.ptp(t_all)), 1e-6)
         # Only points at the two ends of the bridge carry it: a path that stops in the
         # middle of the outline is below the deck (under the Pont de Zaehringen and the
         # Pont de Pérolles in Fribourg, the lower deck of the Viaduc de Grandfey), and
@@ -2273,7 +2295,8 @@ def build_bridges(city, env, dem, wmask):
         sides = at_ends(outside[land]) if land.sum() >= 2 else None
         if sides is not None:
             lo, hi, s_ = sides
-            H = h[land]
+            # outwards from the bridge: backwards at its start, forwards at its end
+            H = ground_out(outside[land], np.where(lo[:, None], -ax_, ax_))
             # The deck height only changes ALONG the bridge: a straight slope from
             # the height at one end (median of its points) to the other. A plane
             # fitted in 2D could tip the deck sideways, and a point at one end only
@@ -2310,13 +2333,19 @@ def build_bridges(city, env, dem, wmask):
         for r in [poly.exterior, *poly.interiors]:
             c = np.array(r.coords)
             yc = deck_y(c[:, 0], c[:, 1])
-            g = city.sample(dem, c[:, 0], c[:, 1])
             for k in range(len(c) - 1):
                 (x0, y0), (x1, y1) = c[k], c[k + 1]
                 d0, d1 = float(yc[k]), float(yc[k + 1])
                 quad((x0, d0 - 1.4, -y0), (x1, d1 - 1.4, -y1), (x1, d1, -y1), (x0, d0, -y0), stone)
+                # A parapet where the ground just outside this edge is well below the
+                # deck (water, a valley), none where the deck meets the ground (its ends).
                 mx, my = (x0 + x1) / 2, (y0 + y1) / 2
-                if bool(is_water(mx, my)) or (d0 + d1) / 2 - (g[k] + g[k + 1]) / 2 > 2.5:
+                ln_ = max(np.hypot(x1 - x0, y1 - y0), 1e-6)
+                nrm = np.array([(y1 - y0) / ln_, -(x1 - x0) / ln_])
+                if poly.contains(Point(mx + nrm[0], my + nrm[1])):
+                    nrm = -nrm  # make it point out of the deck
+                g_out = float(ground_out([mx, my], nrm, (1.5, 4.0, 7.0))[0])
+                if (d0 + d1) / 2 - g_out > 1.5:
                     quad((x0, d0, -y0), (x1, d1, -y1), (x1, d1 + 0.9, -y1), (x0, d0 + 0.9, -y0), stone)
         # piers along the long axis
         # Piers: a pier every 30 m along the bridge's long axis (found above).
@@ -2372,7 +2401,9 @@ def build_bridges(city, env, dem, wmask):
             dv = c[k0] - c[k1]
             c[k0] = c[k0] + dv / max(np.hypot(*dv), 1e-6) * 3.0
         # Deck height: straight slope between the ground heights at both ends (+0.5 m).
-        h0, h1 = city.sample(dem, [c[0, 0], c[-1, 0]], [c[0, 1], c[-1, 1]])
+        h0, h1 = ground_out(c[[0, -1]], np.array([c[0] - c[1], c[-1] - c[-2]])
+                            / np.maximum(np.hypot(*np.array([c[0] - c[1], c[-1] - c[-2]]).T), 1e-6)[:, None],
+                            (0.0, 3.0))  # (only 3 m further: footbridges on a slope)
         s = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(c, axis=0).T))])
         ys = h0 + (h1 - h0) * s / s[-1] + 0.5
         X, Z = c[:, 0], -c[:, 1]
